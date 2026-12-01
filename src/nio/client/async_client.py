@@ -78,7 +78,11 @@ from ..events import (
     RoomKeyRequestCancellation,
     ToDeviceEvent,
 )
-from ..exceptions import LocalProtocolError, TransferCancelledError
+from ..exceptions import (
+    LocalProtocolError,
+    RemoteProtocolError,
+    TransferCancelledError,
+)
 from ..monitors import TransferMonitor
 from ..responses import (
     ContentRepositoryConfigError,
@@ -1854,6 +1858,11 @@ class AsyncClient(Client):
             limit (int, optional): The maximum events per request that will be
                 fetched per chunk while iterating. Changing this value can affect performance.
                 Homeservers will apply a default value, and override this with a maximum value.
+
+        Raises:
+            RemoteProtocolError: If the server returns an error. The error
+                response (a RoomEventRelationsError) is the first argument
+                of the exception.
         """
         paginate_from, paginate_to = None, None
         while True:
@@ -1875,9 +1884,10 @@ class AsyncClient(Client):
                 response_data=(room_id, event_id),
             )
 
-            if isinstance(response, RoomEventRelationsResponse):
-                for event in response.events:
-                    yield event
+            if not isinstance(response, RoomEventRelationsResponse):
+                raise RemoteProtocolError(response)
+            for event in response.events:
+                yield event
             if response.next_batch is None:
                 return
             paginate_from = response.next_batch
@@ -1898,6 +1908,11 @@ class AsyncClient(Client):
             limit (int, optional): The maximum events per request that will be
                 fetched per chunk while iterating. Changing this value can affect performance.
                 Homeservers will apply a default value, and override this with a maximum value.
+
+        Raises:
+            RemoteProtocolError: If the server returns an error. The error
+                response (a RoomThreadsError) is the first argument of the
+                exception.
         """
         paginate_from = None
         while True:
@@ -1915,9 +1930,10 @@ class AsyncClient(Client):
                 response_data=(room_id,),
             )
 
-            if isinstance(response, RoomThreadsResponse):
-                for event in response.thread_roots:
-                    yield event
+            if not isinstance(response, RoomThreadsResponse):
+                raise RemoteProtocolError(response)
+            for event in response.thread_roots:
+                yield event
             if response.next_batch is None:
                 return
             paginate_from = response.next_batch

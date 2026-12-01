@@ -63,6 +63,7 @@ from nio import (
     ProfileGetAvatarResponse,
     ProfileGetDisplayNameResponse,
     ProfileGetError,
+    RemoteProtocolError,
     ProfileGetResponse,
     ProfileSetAvatarResponse,
     ProfileSetDisplayNameResponse,
@@ -142,7 +143,12 @@ from nio.api import (
 )
 from nio.client.async_client import connect_wrapper, on_request_chunk_sent
 from nio.crypto import OlmDevice, Session, decrypt_attachment
-from nio.responses import PublicRoom, PublicRoomsResponse
+from nio.responses import (
+    PublicRoom,
+    PublicRoomsResponse,
+    RoomEventRelationsError,
+    RoomThreadsError,
+)
 
 BASE_URL_V1 = f"https://example.org{MATRIX_API_PATH_V1}"
 BASE_URL_V3 = f"https://example.org{MATRIX_API_PATH_V3}"
@@ -1275,6 +1281,39 @@ class TestClass:
         )
         for event in events:
             assert isinstance(event, RoomMessageText)
+
+    async def test_room_get_event_relations_error(
+        self, async_client: AsyncClient, aioresponse: aioresponses
+    ):
+        event_id = "$y6bmOp_5DR5Wgz2Mygbrqg9pJe5ER4Yo66EgoRh8Wts"
+        aioresponse.get(
+            f"{BASE_URL_V1}/rooms/{TEST_ROOM_ID}/relations/{event_id}?dir=b",
+            status=404,
+            payload={"errcode": "M_NOT_FOUND", "error": "Event not found"},
+        )
+
+        with pytest.raises(RemoteProtocolError) as e:
+            async for _ in async_client.room_get_event_relations(
+                room_id=TEST_ROOM_ID, event_id=event_id
+            ):
+                pass
+        assert isinstance(e.value.args[0], RoomEventRelationsError)
+        assert e.value.args[0].status_code == "M_NOT_FOUND"
+
+    async def test_room_get_threads_error(
+        self, async_client: AsyncClient, aioresponse: aioresponses
+    ):
+        aioresponse.get(
+            f"{BASE_URL_V1}/rooms/{TEST_ROOM_ID}/threads?include=all",
+            status=403,
+            payload={"errcode": "M_FORBIDDEN", "error": "Not in room"},
+        )
+
+        with pytest.raises(RemoteProtocolError) as e:
+            async for _ in async_client.room_get_threads(room_id=TEST_ROOM_ID):
+                pass
+        assert isinstance(e.value.args[0], RoomThreadsError)
+        assert e.value.args[0].status_code == "M_FORBIDDEN"
 
     async def test_room_put_state(self, async_client, aioresponse: aioresponses):
         # Test when key is set
