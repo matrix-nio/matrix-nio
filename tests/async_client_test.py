@@ -1624,15 +1624,18 @@ class TestClass:
         assert resp.room_id == TEST_ROOM_ID
 
     async def test_join(self, async_client, aioresponse):
+        bodies = []
         aioresponse.post(
             f"{BASE_URL_V3}/join/{TEST_ROOM_ID}",
             status=200,
             payload=self.room_id_response(TEST_ROOM_ID),
+            callback=lambda url, **kwargs: bodies.append(kwargs["data"]),
         )
 
         resp = await async_client.join(TEST_ROOM_ID)
         assert isinstance(resp, JoinResponse)
         assert resp.room_id == TEST_ROOM_ID
+        assert bodies == ["{}"]
 
     async def test_room_invite(self, async_client, aioresponse):
         aioresponse.post(
@@ -1655,27 +1658,33 @@ class TestClass:
         assert isinstance(resp, RoomKnockResponse)
 
     async def test_room_leave(self, async_client, aioresponse):
+        bodies = []
         aioresponse.post(
             f"{BASE_URL_V3}/rooms/{TEST_ROOM_ID}/leave",
             status=200,
             payload={},
+            callback=lambda url, **kwargs: bodies.append(kwargs["data"]),
         )
         resp = await async_client.room_leave(TEST_ROOM_ID)
         assert isinstance(resp, RoomLeaveResponse)
+        assert bodies == ["{}"]
 
     async def test_room_forget(self, async_client, aioresponse):
         await async_client.receive_response(self.encryption_sync_response)
 
         room_id = next(iter(async_client.rooms))
 
+        bodies = []
         aioresponse.post(
             f"{BASE_URL_V3}/rooms/{room_id}/forget",
             status=200,
             payload={},
+            callback=lambda url, **kwargs: bodies.append(kwargs["data"]),
         )
         resp = await async_client.room_forget(room_id)
         assert isinstance(resp, RoomForgetResponse)
         assert room_id not in async_client.rooms
+        assert bodies == ["{}"]
 
     async def test_room_kick(self, async_client, aioresponse):
         await async_client.receive_response(self.encryption_sync_response)

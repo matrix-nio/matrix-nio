@@ -1116,7 +1116,7 @@ class Api:
         return "POST", Api._build_path(path, query_parameters), Api.to_json(body)
 
     @staticmethod
-    def join(access_token: str, room_id: str) -> tuple[str, str]:
+    def join(access_token: str, room_id: str) -> tuple[str, str, str]:
         """Join a room.
 
         Returns the HTTP method, HTTP path and data for the request.
@@ -1128,10 +1128,10 @@ class Api:
         path = ["join", room_id]
         query_parameters = {"access_token": access_token}
 
-        return "POST", Api._build_path(path, query_parameters)
+        return "POST", Api._build_path(path, query_parameters), Api.to_json({})
 
     @staticmethod
-    def room_leave(access_token: str, room_id: str) -> tuple[str, str]:
+    def room_leave(access_token: str, room_id: str) -> tuple[str, str, str]:
         """Leave a room.
 
         Returns the HTTP method, HTTP path and data for the request.
@@ -1143,10 +1143,10 @@ class Api:
         path = ["rooms", room_id, "leave"]
         query_parameters = {"access_token": access_token}
 
-        return "POST", Api._build_path(path, query_parameters)
+        return "POST", Api._build_path(path, query_parameters), Api.to_json({})
 
     @staticmethod
-    def room_forget(access_token: str, room_id: str) -> tuple[str, str]:
+    def room_forget(access_token: str, room_id: str) -> tuple[str, str, str]:
         """Forget a room.
 
         Returns the HTTP method, HTTP path and data for the request.
@@ -1158,7 +1158,7 @@ class Api:
         path = ["rooms", room_id, "forget"]
         query_parameters = {"access_token": access_token}
 
-        return "POST", Api._build_path(path, query_parameters)
+        return "POST", Api._build_path(path, query_parameters), Api.to_json({})
 
     @staticmethod
     def room_messages(

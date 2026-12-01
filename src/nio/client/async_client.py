@@ -2526,8 +2526,8 @@ class AsyncClient(Client):
         Args:
             room_id: The room id or alias of the room to join.
         """
-        method, path = Api.join(self.access_token, room_id)
-        return await self._send(JoinResponse, method, path)
+        method, path, data = Api.join(self.access_token, room_id)
+        return await self._send(JoinResponse, method, path, data)
 
     @logged_in_async
     async def room_knock(
@@ -2613,8 +2613,8 @@ class AsyncClient(Client):
         Args:
             room_id: The room id of the room to leave.
         """
-        method, path = Api.room_leave(self.access_token, room_id)
-        return await self._send(RoomLeaveResponse, method, path)
+        method, path, data = Api.room_leave(self.access_token, room_id)
+        return await self._send(RoomLeaveResponse, method, path, data)
 
     @logged_in_async
     async def room_forget(self, room_id: str) -> RoomForgetResponse | RoomForgetError:
@@ -2632,9 +2632,9 @@ class AsyncClient(Client):
         Args:
             room_id (str): The room id of the room to forget.
         """
-        method, path = Api.room_forget(self.access_token, room_id)
+        method, path, data = Api.room_forget(self.access_token, room_id)
         return await self._send(
-            RoomForgetResponse, method, path, response_data=(room_id,)
+            RoomForgetResponse, method, path, data, response_data=(room_id,)
         )
 
     @logged_in_async
