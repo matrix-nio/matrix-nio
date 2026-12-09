@@ -121,6 +121,36 @@ class TestClass:
 
         assert key == store.get_key(key.user_id, key.device_id)
 
+    def test_key_store_no_duplicates(self, tempdir):
+        store = KeyStore(os.path.join(tempdir, "test_store"))
+        key = faker.ed25519_key()
+
+        assert store.add(key)
+        assert not store.add(key)
+        assert len(list(store)) == 1
+
+        # Stores written by older versions may contain duplicate lines.
+        store._entries.append(key)
+        assert store.remove(key)
+        assert key not in store
+        assert not store.remove(key)
+
+    def test_trust_after_repeated_calls(self, tempdir):
+        device = OlmDevice(
+            faker.mx_id(), faker.device_id(), faker.olm_key_pair()
+        )
+        store = DefaultStore("@bot:example.org", "BOTDEVICE", tempdir)
+
+        store.blacklist_device(device)
+        assert not store.blacklist_device(device)
+        store.verify_device(device)
+        assert store.is_device_verified(device)
+        assert not store.is_device_blacklisted(device)
+
+        store.verify_device(device)
+        assert store.unverify_device(device)
+        assert not store.is_device_verified(device)
+
     def test_key_store_add_invalid(self, tempdir):
         os.path.join(tempdir, "test_store")
         store = KeyStore(os.path.join(tempdir, "test_store"))

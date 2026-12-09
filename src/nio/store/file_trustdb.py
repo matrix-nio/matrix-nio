@@ -139,6 +139,9 @@ class KeyStore:
                     logger.error(message)
                     raise OlmTrustError(message)
 
+        if key in self._entries:
+            return False
+
         self._entries.append(key)
         return True
 
@@ -148,17 +151,14 @@ class KeyStore:
 
     @_save_store  # type: ignore
     def remove_many(self, keys: list[Key]):
-        for key in keys:
-            if key in self._entries:
-                self._entries.remove(key)
+        self._entries = [entry for entry in self._entries if entry not in keys]
 
     @_save_store  # type: ignore
     def remove(self, key: Key) -> bool:
-        if key in self._entries:
-            self._entries.remove(key)
-            return True
-
-        return False
+        # Remove every copy, older stores may contain duplicate entries.
+        count = len(self._entries)
+        self._entries = [entry for entry in self._entries if entry != key]
+        return len(self._entries) != count
 
     def check(self, key: Key) -> bool:
         return key in self._entries
