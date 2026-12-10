@@ -14,6 +14,7 @@
 # CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 import asyncio
+import inspect
 import io
 import json
 import logging
@@ -3055,6 +3056,7 @@ class AsyncClient(Client):
                 429 "Too many request" errors that occurred, and the total
                 number of server timeout exceptions that occurred, thus
                 cleanup operations can be performed for retries if necessary.
+                Callables can also be async functions, their result is awaited.
 
             content_type (str): The content MIME type of the file,
                 e.g. "image/png".
@@ -3120,6 +3122,9 @@ class AsyncClient(Client):
 
             if isinstance(data_provider, Callable):
                 data = data_provider(got_429, got_timeouts)
+
+                if inspect.isawaitable(data):
+                    data = await data
 
             elif isinstance(data_provider, SynchronousFile):
                 if got_429 or got_timeouts:
