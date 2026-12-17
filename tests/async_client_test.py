@@ -1896,6 +1896,30 @@ class TestClass:
         monitor.cancel = True
         self._wait_monitor_thread_exited(monitor)
 
+    async def test_upload_async_callable(self, async_client, aioresponse):
+        await async_client.receive_response(
+            LoginResponse.from_dict(self.login_response),
+        )
+        assert async_client.logged_in
+
+        aioresponse.post(
+            f"{BASE_LEGACY_MEDIA_URL}/upload?filename=test.txt",
+            status=200,
+            payload=self.upload_response,
+        )
+
+        async def provider(*_):
+            return b"hello world"
+
+        resp, decryption_info = await async_client.upload(
+            provider,
+            "text/plain",
+            "test.txt",
+            filesize=11,
+        )
+        assert isinstance(resp, UploadResponse)
+        assert decryption_info is None
+
     async def test_upload_binary_file_object(
         self, async_client: AsyncClient, aioresponse
     ):
