@@ -76,3 +76,10 @@ class TestClass:
         resp = api.put_room_alias(token, room_alias, room_id)
 
         assert resp == ("PUT", expected_path, expected_data)
+
+    def test_membership_posts_send_empty_json_body(self) -> None:
+        """join, room_leave and room_forget must send a JSON object body."""
+        for helper in (Api.join, Api.room_leave, Api.room_forget):
+            method, _path, data = helper("token", "!room:example.org")
+            assert method == "POST"
+            assert data == "{}"
