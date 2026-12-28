@@ -10,6 +10,7 @@ from nio import EncryptionError
 from nio.crypto import Olm
 from nio.crypto.key_export import decrypt, decrypt_and_read, encrypt, encrypt_and_save
 from nio.store import DefaultStore
+from unpaddedbase64 import decode_base64, encode_base64
 
 TEST_ROOM = "!test:example.org"
 
@@ -37,6 +38,18 @@ class TestClass:
             ValueError, match="HMAC check failed for encrypted payload."
         ):
             decrypt(ciphertext, "Fake key")
+
+    def test_decrypt_malformed_payload(self):
+        # truncated or corrupt exports must fail with the documented
+        # ValueError, not leak IndexError/TypeError from the parser:
+        # import_keys_static only converts ValueError to EncryptionError
+        ciphertext = encrypt(b"data", "A secret", count=10)
+        raw = decode_base64(ciphertext)
+        zero_rounds = raw[:33] + (0).to_bytes(4, "big") + raw[37:]
+
+        for payload in ("", "AQ", "!!!", ciphertext[:20], encode_base64(zero_rounds)):
+            with pytest.raises(ValueError):
+                decrypt(payload, "A secret")
 
     def test_encrypt_file(self, tempdir):
         data = b"data"
