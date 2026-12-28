@@ -103,7 +103,15 @@ def encrypt(data: bytes, passphrase: str, count: int = 100000):
 
 
 def decrypt(encrypted_payload: str, passphrase: str):
-    decoded_payload = decode_base64(encrypted_payload)
+    try:
+        decoded_payload = decode_base64(encrypted_payload)
+    except Exception as e:
+        raise ValueError("Invalid encrypted payload.") from e
+
+    # version + salt + IV + round count + HMAC, with possibly empty data:
+    # anything shorter is truncated and cannot be decrypted
+    if len(decoded_payload) < 69:
+        raise ValueError("Encrypted payload is too short.")
 
     version = decoded_payload[0]
 
@@ -116,6 +124,8 @@ def decrypt(encrypted_payload: str, passphrase: str):
     salt = decoded_payload[1:17]
     iv = int.from_bytes(decoded_payload[17:33], byteorder="big")
     count = int.from_bytes(decoded_payload[33:37], byteorder="big")
+    if count < 1:
+        raise ValueError("Invalid round count in encrypted payload.")
     encrypted_data = decoded_payload[37:-32]
     expected_hmac = decoded_payload[-32:]
 
