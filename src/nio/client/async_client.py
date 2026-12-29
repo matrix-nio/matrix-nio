@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from functools import partial, wraps
 from json.decoder import JSONDecodeError
 from pathlib import Path
+from ssl import SSLContext
 from typing import (
     Any,
 )
@@ -39,6 +40,7 @@ from aiohttp import (
     ClientSession,
     ClientTimeout,
     ContentTypeError,
+    Fingerprint,
     TraceConfig,
 )
 from aiohttp.client_exceptions import ClientConnectionError
@@ -351,9 +353,11 @@ class AsyncClient(Client):
         store_path (str, optional): The directory that should be used for state
             storage.
         config (AsyncClientConfig, optional): Configuration for the client.
-        ssl (bool/ssl.SSLContext, optional): SSL validation mode. None for
-            default SSL check (ssl.create_default_context() is used), False
-            for skip SSL certificate validation connection.
+        ssl (bool/ssl.SSLContext/aiohttp.Fingerprint, optional): SSL validation
+            passed to aiohttp. None or True uses default certificate validation.
+            Pass an SSLContext for custom certificate validation or a Fingerprint
+            to verify the server certificate fingerprint. False disables
+            certificate validation.
         proxy (str, optional): The proxy that should be used for the HTTP
             connection. Supports SOCKS4(a), SOCKS5, HTTP (tunneling) via an
             URL like e.g. 'socks5://user:password@127.0.0.1:1080'.
@@ -405,7 +409,7 @@ class AsyncClient(Client):
         device_id: str | None = "",
         store_path: str | None = "",
         config: AsyncClientConfig | None = None,
-        ssl: bool | None = None,
+        ssl: bool | SSLContext | Fingerprint | None = None,
         proxy: str | None = None,
     ):
         self.homeserver = homeserver
@@ -894,7 +898,7 @@ class AsyncClient(Client):
             method,
             self.homeserver + path,
             data=data,
-            ssl=self.ssl,
+            ssl=True if self.ssl is None else self.ssl,
             headers=headers,
             trace_request_ctx=trace_context,
             timeout=self.config.request_timeout if timeout is None else timeout,
