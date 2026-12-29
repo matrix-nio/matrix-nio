@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta
 from os import path
 from pathlib import Path
+from ssl import PROTOCOL_TLS_CLIENT, SSLContext
 from typing import Tuple
 from unittest.mock import AsyncMock
 from urllib.parse import urlparse
@@ -18,6 +19,7 @@ from aiohttp import (
     ClientRequest,
     ClientSession,
     ClientTimeout,
+    Fingerprint,
     TraceRequestChunkSentParams,
 )
 from aioresponses import CallbackResult, aioresponses
@@ -414,6 +416,22 @@ class TestClass:
     @property
     def list_public_rooms_response(self):
         return self._load_response("tests/data/list_public_rooms.json")
+
+    @pytest.mark.parametrize(
+        "ssl_option",
+        [None, True, False, SSLContext(PROTOCOL_TLS_CLIENT), Fingerprint(bytes(32))],
+    )
+    async def test_ssl_option_is_forwarded(
+        self, ssl_option: bool | SSLContext | Fingerprint | None
+    ) -> None:
+        client = AsyncClient("https://example.org", ssl=ssl_option)
+        request = AsyncMock()
+        client.client_session = AsyncMock(spec=ClientSession, request=request)
+
+        await client.send("GET", "/_matrix/client/versions")
+
+        expected = True if ssl_option is None else ssl_option
+        assert request.await_args.kwargs["ssl"] is expected
 
     async def test_mxc_to_http(self, unauthed_async_client):
         mxc = "mxc://privacytools.io/123foo"
