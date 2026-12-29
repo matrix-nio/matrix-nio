@@ -188,12 +188,15 @@ def verify(schema, error_class, pass_arguments=True):
                 logger.debug("Validating response schema %r: %s", schema, parsed_dict)
                 validate_json(parsed_dict, schema)
             except (SchemaError, ValidationError) as e:
-                logger.warning("Error validating response: " + str(e.message))
-
                 if pass_arguments:
-                    return error_class.from_dict(parsed_dict, *args, **kwargs)
+                    error = error_class.from_dict(parsed_dict, *args, **kwargs)
                 else:
-                    return error_class.from_dict(parsed_dict)
+                    error = error_class.from_dict(parsed_dict)
+
+                # Valid Matrix errors have an errcode, not the success fields.
+                if isinstance(e, SchemaError) or error.status_code is None:
+                    logger.warning("Error validating response: %s", e.message)
+                return error
 
             return f(cls, parsed_dict, *args, **kwargs)
 
