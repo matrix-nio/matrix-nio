@@ -3883,9 +3883,7 @@ class AsyncClient(Client):
 
         # Register new aliases
         for alias in new_aliases:
-            if isinstance(
-                await self.room_put_alias(alias, room_id), RoomDeleteAliasError
-            ):
+            if isinstance(await self.room_put_alias(alias, room_id), RoomPutAliasError):
                 return RoomUpdateAliasError(f"Could not put alias {alias}")
 
         # Send m.room.canonical_alias event
