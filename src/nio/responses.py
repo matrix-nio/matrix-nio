@@ -1165,6 +1165,8 @@ class RoomDeleteAliasResponse(Response):
     def from_dict(
         cls, parsed_dict: dict[Any, Any], room_alias: str
     ) -> RoomDeleteAliasResponse | ErrorResponse:
+        if parsed_dict.get("errcode") is not None:
+            return RoomDeleteAliasError.from_dict(parsed_dict)
         return cls(room_alias)
 
 
@@ -1179,6 +1181,8 @@ class RoomPutAliasResponse(Response):
     def from_dict(
         cls, parsed_dict: dict[Any, Any], room_alias: str, room_id: str
     ) -> RoomPutAliasResponse | ErrorResponse:
+        if parsed_dict.get("errcode") is not None:
+            return RoomPutAliasError.from_dict(parsed_dict)
         return cls(room_alias, room_id)
 
 

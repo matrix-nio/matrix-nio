@@ -85,6 +85,7 @@ from nio import (
     RoomBanResponse,
     RoomContextResponse,
     RoomCreateResponse,
+    RoomDeleteAliasError,
     RoomDeleteAliasResponse,
     RoomEncryptionEvent,
     RoomForgetResponse,
@@ -142,7 +143,12 @@ from nio.api import (
 )
 from nio.client.async_client import connect_wrapper, on_request_chunk_sent
 from nio.crypto import OlmDevice, Session, decrypt_attachment
-from nio.responses import PublicRoom, PublicRoomsResponse
+from nio.responses import (
+    PublicRoom,
+    PublicRoomsResponse,
+    RoomPutAliasError,
+    RoomUpdateAliasError,
+)
 
 BASE_URL_V1 = f"https://example.org{MATRIX_API_PATH_V1}"
 BASE_URL_V3 = f"https://example.org{MATRIX_API_PATH_V3}"
@@ -2674,6 +2680,50 @@ class TestClass:
         )
 
         assert isinstance(resp, RoomPutAliasResponse)
+
+    async def test_room_put_alias_error(self, async_client, aioresponse):
+        aioresponse.put(
+            f"{BASE_URL_V3}/directory/room/%23test%3Aexample.org",
+            status=400,
+            payload={"errcode": "M_INVALID_PARAM", "error": "Invalid room alias"},
+        )
+
+        resp = await async_client.room_put_alias("#test:example.org", TEST_ROOM_ID)
+
+        assert isinstance(resp, RoomPutAliasError)
+        assert resp.status_code == "M_INVALID_PARAM"
+        assert resp.message == "Invalid room alias"
+
+    async def test_room_delete_alias_error(self, async_client, aioresponse):
+        aioresponse.delete(
+            f"{BASE_URL_V3}/directory/room/%23test%3Aexample.org",
+            status=404,
+            payload={"errcode": "M_NOT_FOUND", "error": "Room alias not found"},
+        )
+
+        resp = await async_client.room_delete_alias("#test:example.org")
+
+        assert isinstance(resp, RoomDeleteAliasError)
+        assert resp.status_code == "M_NOT_FOUND"
+        assert resp.message == "Room alias not found"
+
+    async def test_room_update_aliases_put_error(self, async_client, aioresponse):
+        aioresponse.get(
+            f"{BASE_URL_V3}/rooms/{TEST_ROOM_ID}/state/m.room.canonical_alias",
+            status=404,
+            payload={"errcode": "M_NOT_FOUND", "error": "No canonical alias"},
+        )
+        aioresponse.put(
+            f"{BASE_URL_V3}/directory/room/%23test%3Aexample.org",
+            status=409,
+            payload={"errcode": "M_ROOM_IN_USE", "error": "Room alias already exists"},
+        )
+        async_client.room_put_state = AsyncMock()
+
+        resp = await async_client.room_update_aliases(TEST_ROOM_ID, "#test:example.org")
+
+        assert isinstance(resp, RoomUpdateAliasError)
+        async_client.room_put_state.assert_not_awaited()
 
     async def test_room_get_visibility(self, async_client, aioresponse):
         aioresponse.get(
