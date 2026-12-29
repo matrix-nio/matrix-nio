@@ -35,7 +35,10 @@ from nio.responses import (
     RoomKeyRequestResponse,
     RoomKnockResponse,
     RoomLeaveResponse,
+    RoomMessagesError,
     RoomMessagesResponse,
+    RoomResolveAliasError,
+    RoomResolveAliasResponse,
     RoomTypingResponse,
     SpaceGetHierarchyResponse,
     SyncError,
@@ -75,6 +78,36 @@ class TestClass:
         parsed_dict = _load_response("tests/data/logout_response.json")
         response = LogoutResponse.from_dict(parsed_dict)
         assert isinstance(response, LogoutResponse)
+
+    def test_missing_alias_is_a_valid_error_response(self, caplog):
+        response = RoomResolveAliasResponse.from_dict(
+            {"errcode": "M_NOT_FOUND", "error": "Alias not found"},
+            "#missing:example.org",
+        )
+
+        assert isinstance(response, RoomResolveAliasError)
+        assert response.status_code == "M_NOT_FOUND"
+        assert response.message == "Alias not found"
+        assert "Error validating response" not in caplog.text
+
+    def test_room_messages_error_keeps_room_id(self, caplog):
+        response = RoomMessagesResponse.from_dict(
+            {"errcode": "M_FORBIDDEN", "error": "Not joined"}, TEST_ROOM_ID
+        )
+
+        assert isinstance(response, RoomMessagesError)
+        assert response.room_id == TEST_ROOM_ID
+        assert response.status_code == "M_FORBIDDEN"
+        assert "Error validating response" not in caplog.text
+
+    def test_malformed_error_still_warns(self, caplog):
+        response = RoomResolveAliasResponse.from_dict(
+            {"errcode": "M_NOT_FOUND"}, "#missing:example.org"
+        )
+
+        assert isinstance(response, RoomResolveAliasError)
+        assert response.status_code is None
+        assert "Error validating response" in caplog.text
 
     def test_room_messages(self):
         parsed_dict = _load_response("tests/data/room_messages.json")
