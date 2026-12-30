@@ -1790,6 +1790,49 @@ class Schemas:
         },
     }
 
+    # A single session of a key backup, still encrypted.
+    key_backup_data = {
+        "type": "object",
+        "properties": {
+            "session_data": {
+                "type": "object",
+                "properties": {
+                    "ephemeral": {"type": "string"},
+                    "ciphertext": {"type": "string"},
+                    "mac": {"type": "string"},
+                },
+                "required": ["ephemeral", "ciphertext", "mac"],
+            },
+        },
+        "required": ["session_data"],
+    }
+
+    # The decrypted session_data of a key backup session.
+    key_backup_session_data = {
+        "type": "object",
+        "properties": {
+            "algorithm": {"type": "string"},
+            "session_key": {"type": "string"},
+            "sender_key": {"type": "string"},
+            "sender_claimed_keys": {
+                "type": "object",
+                "properties": {"ed25519": {"type": "string"}},
+                "required": ["ed25519"],
+            },
+            "forwarding_curve25519_key_chain": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
+        "required": [
+            "algorithm",
+            "session_key",
+            "sender_key",
+            "sender_claimed_keys",
+            "forwarding_curve25519_key_chain",
+        ],
+    }
+
     get_profile = {
         "type": "object",
         "properties": {

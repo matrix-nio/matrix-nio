@@ -31,6 +31,7 @@ if package_installed("vodozemac"):
     )
     from .cross_signing import CrossSigningKey, CrossSigningPrivateKeys, UserIdentity
     from .device import DeviceStore, OlmDevice, TrustState
+    from .key_backup import BackupDecryptionKey, KeyBackupRestoreResult
     from .key_request import OutgoingKeyRequest
     from .log import logger
     from .memorystores import GroupSessionStore, SessionStore
