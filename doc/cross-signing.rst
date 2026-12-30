@@ -140,7 +140,7 @@ Not implemented
 - Secret sharing between devices (``m.secret.request`` / ``m.secret.send``).
 - Verifying other users' devices interactively with cross-signing (the SAS
   verification in nio only marks devices as verified locally).
-- Server-side key backup.
+- Creating a server-side key backup, see :doc:`key-backup` for restoring one.
 
 .. _cross-signing: https://spec.matrix.org/v1.19/client-server-api/#cross-signing
 .. _Secret Storage: https://spec.matrix.org/v1.19/client-server-api/#secret-storage

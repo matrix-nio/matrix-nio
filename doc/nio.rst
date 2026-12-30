@@ -225,3 +225,8 @@ Secret Storage
 --------------
 .. automodule:: nio.crypto.ssss
     :members:
+
+Key backup
+----------
+.. automodule:: nio.crypto.key_backup
+    :members:

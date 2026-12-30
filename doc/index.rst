@@ -14,6 +14,7 @@ Api Documentation
 
    nio
    cross-signing
+   key-backup
    examples
    contributing
 

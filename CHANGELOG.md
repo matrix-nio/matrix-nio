@@ -16,6 +16,11 @@ All notable changes to this project will be documented in this file.
     `keys_signatures_upload()` and `get_account_data()` calls.
   - The encryption store is upgraded to version 3, existing stores are migrated automatically.
   - `pycryptodome >= 3.15` is now required.
+- [[#579]] Add restoring of room keys from the server-side key backup
+  - `AsyncClient` gains `restore_key_backup_from_recovery_key()` / `_from_passphrase()`, `restore_key_backup()` and the
+    low-level `room_keys_version()` and `room_keys()` calls.
+  - Events decrypted with a restored room key are never marked as `verified`.
+  - The encryption store is upgraded to version 4, existing stores are migrated automatically.
 
 [#579]: https://github.com/matrix-nio/matrix-nio/pull/579
 
