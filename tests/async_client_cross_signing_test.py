@@ -1,6 +1,7 @@
 import copy
 import hashlib
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -23,8 +24,12 @@ from nio import (
     LoginResponse,
 )
 from nio.api import MATRIX_API_PATH_V3
-from nio.crypto import CrossSigningPrivateKeys
-from nio.crypto.cross_signing import sign_json, verify_signed_json
+from nio.crypto.cross_signing import (
+    public_key_from_seed,
+    sign_json,
+    verify_signed_json,
+)
+from nio.crypto import CrossSigningPrivateKeys, ssss
 from nio.crypto.ssss import SecretStorageKeyInfo, encrypt_secret
 
 BASE_URL_V3 = f"https://example.org{MATRIX_API_PATH_V3}"
@@ -283,6 +288,63 @@ class TestClass:
         keys = await alice.import_cross_signing_keys_from_passphrase(PASSPHRASE)
         assert keys == alice_private_keys()
         assert alice.is_user_verified(ALICE_ID)
+
+    async def test_import_from_passphrase_off_the_event_loop(
+        self, alice, aioresponse, monkeypatch
+    ):
+        threads = []
+        key_from_passphrase = SecretStorageKeyInfo.key_from_passphrase
+
+        def record_thread(self, passphrase):
+            threads.append(threading.current_thread())
+            return key_from_passphrase(self, passphrase)
+
+        monkeypatch.setattr(SecretStorageKeyInfo, "key_from_passphrase", record_thread)
+        self.mock_secret_storage(aioresponse, "secret_storage_key_passphrase.json")
+        self.mock_secrets(aioresponse, suffix="_passphrase")
+        self.mock_keys_query(aioresponse)
+
+        keys = await alice.import_cross_signing_keys_from_passphrase(PASSPHRASE)
+        assert keys == alice_private_keys()
+        assert len(threads) == 1
+        assert threads[0] is not threading.current_thread()
+
+    @pytest.mark.parametrize(
+        "parameters, message",
+        [
+            # An empty key that the server knows as well.
+            ({"bits": 0}, "Unsupported passphrase key size 0"),
+            ({"iterations": 2**62}, "Invalid passphrase iteration count"),
+        ],
+    )
+    async def test_import_from_passphrase_server_chosen_parameters(
+        self, alice, aioresponse, monkeypatch, parameters, message
+    ):
+        # Never derive a key with these parameters, not even if the check
+        # is missing.
+        monkeypatch.setattr(
+            ssss, "PBKDF2", lambda _passphrase, _salt, length, *_, **__: bytes(length)
+        )
+        key_info = load_fixture("secret_storage_key_passphrase.json")
+        key_info["passphrase"].update(parameters)
+        # The key can't be checked without these, any key is accepted.
+        del key_info["iv"]
+        del key_info["mac"]
+        aioresponse.get(
+            account_data_url("m.secret_storage.default_key"),
+            status=200,
+            payload=load_fixture("default_key.json"),
+        )
+        aioresponse.get(
+            account_data_url(f"m.secret_storage.key.{KEY_ID}"),
+            status=200,
+            payload=key_info,
+        )
+
+        with pytest.raises(ValueError, match=message):
+            await alice.import_cross_signing_keys_from_passphrase(PASSPHRASE)
+
+        assert not alice.olm.cross_signing_private_keys
 
     async def test_import_wrong_passphrase(self, alice, aioresponse):
         self.mock_secret_storage(aioresponse, "secret_storage_key_passphrase.json")
@@ -578,11 +640,11 @@ class TestClass:
         url = f"{BASE_URL_V3}/keys/signatures/upload"
         aioresponse.post(url, status=200, payload={})
 
-        resp = await alice.verify_user(BOB_ID)
+        bob_master = alice.user_identities[BOB_ID].master_key
+        resp = await alice.verify_user(BOB_ID, bob_master.public_key)
         assert isinstance(resp, KeysSignaturesUploadResponse)
         assert alice.is_user_verified(BOB_ID)
 
-        bob_master = alice.user_identities[BOB_ID].master_key
         user_signing_key = alice.user_identities[ALICE_ID].user_signing_key
         (body,) = request_bodies(aioresponse, "POST", url)
         signed = body[BOB_ID][bob_master.public_key]
@@ -618,29 +680,65 @@ class TestClass:
             payload={"failures": failures},
         )
 
-        resp = await alice.verify_user(BOB_ID)
+        resp = await alice.verify_user(BOB_ID, bob_master.public_key)
         assert isinstance(resp, KeysSignaturesUploadResponse)
         assert resp.failures == failures
         assert not alice.is_user_verified(BOB_ID)
 
+    async def test_verify_user_master_key_changed(self, alice, aioresponse):
+        payload = load_fixture("keys_query_cross_signing.json")
+        del payload["master_keys"][BOB_ID]["signatures"][ALICE_ID]
+        self.mock_secret_storage(aioresponse)
+        self.mock_secrets(aioresponse)
+        self.mock_keys_query(aioresponse, payload)
+        await alice.import_cross_signing_keys_from_recovery_key(RECOVERY_KEY)
+
+        # The key the user compares out of band.
+        compared = alice.user_identities[BOB_ID].master_key.public_key
+
+        # Meanwhile a sync replaces Bob's identity.
+        self.mock_keys_query(
+            aioresponse, load_fixture("keys_query_bob_new_master.json")
+        )
+        alice.olm.users_for_key_query.add(BOB_ID)
+        await alice.keys_query()
+        current = alice.user_identities[BOB_ID].master_key
+        assert current.public_key != compared
+        signatures = copy.deepcopy(current.signatures)
+
+        with pytest.raises(LocalProtocolError, match="master key of @bob:example.org"):
+            await alice.verify_user(BOB_ID, compared)
+
+        # Nothing was signed or uploaded.
+        url = URL(f"{BASE_URL_V3}/keys/signatures/upload")
+        assert ("POST", url) not in aioresponse.requests
+        assert current.signatures == signatures
+        assert not alice.is_user_verified(BOB_ID)
+
     async def test_verify_user_errors(self, alice, aioresponse):
+        bob_key = public_key_from_seed(seed("bob-master"))
+
         with pytest.raises(LocalProtocolError, match="user-signing key isn't known"):
-            await alice.verify_user(BOB_ID)
+            await alice.verify_user(BOB_ID, bob_key)
 
         alice.olm.cross_signing_private_keys = CrossSigningPrivateKeys(
             user_signing=seed("alice-user-signing")
         )
         with pytest.raises(LocalProtocolError, match="isn't trusted"):
-            await alice.verify_user(BOB_ID)
+            await alice.verify_user(BOB_ID, bob_key)
 
         await self.import_keys(alice, aioresponse)
         alice.olm.cross_signing_private_keys.user_signing = seed("bob-master")
         with pytest.raises(LocalProtocolError, match="doesn't match the published"):
-            await alice.verify_user(BOB_ID)
+            await alice.verify_user(BOB_ID, bob_key)
 
         alice.olm.cross_signing_private_keys = alice_private_keys()
         with pytest.raises(LocalProtocolError, match="aren't known"):
-            await alice.verify_user("@carol:example.org")
+            await alice.verify_user("@carol:example.org", bob_key)
+
+        for master_key in ("", "other", None):
+            with pytest.raises(LocalProtocolError, match="master key of"):
+                await alice.verify_user(BOB_ID, master_key)
 
         # A device id colliding with a cross-signing key id.
         bob_master = alice.user_identities[BOB_ID].master_key
@@ -650,7 +748,7 @@ class TestClass:
             bob_master.public_key
         ].device_id = bob_master.public_key
         with pytest.raises(LocalProtocolError, match="collides"):
-            await alice.verify_user(BOB_ID)
+            await alice.verify_user(BOB_ID, bob_key)
 
     async def test_is_own_device_cross_signed(self, alice, aioresponse):
         await self.import_keys(alice, aioresponse)

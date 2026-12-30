@@ -103,6 +103,12 @@ class TestSigning:
         signed = {"a": 1, "signatures": {ALICE_ID: {"key": "abc"}}}
         assert not verify_signed_json(signed, ALICE_ID, "key", "not a key")
 
+    def test_verify_signed_json_lone_surrogate(self):
+        signed = {"a": "\ud800"}
+        signed["signatures"] = {ALICE_ID: {"key": "A" * 86}}
+        public_key = public_key_from_seed(seed("alice-master"))
+        assert not verify_signed_json(signed, ALICE_ID, "key", public_key)
+
 
 class TestCrossSigningKey:
     def test_from_dict(self):
@@ -133,12 +139,42 @@ class TestCrossSigningKey:
             {"ed25519:abc": "abc", "ed25519:def": "def"},
             {"ed25519:abc": "def"},
             {"curve25519:abc": "abc"},
+            {"ed25519:None": None},
+            {"ed25519:5": 5},
+            5,
+            None,
+            "ed25519:abc",
+            ["ed25519:abc"],
         ],
     )
     def test_from_dict_invalid(self, keys):
         key_dict = {"user_id": ALICE_ID, "usage": ["master"], "keys": keys}
 
         with pytest.raises(ValueError):
+            CrossSigningKey.from_dict(key_dict)
+
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"usage": 5},
+            {"usage": None},
+            {"usage": "master"},
+            {"usage": {"master": True}},
+            {"usage": ["master", 5]},
+            {"signatures": 5},
+            {"signatures": None},
+            {"signatures": ["signature"]},
+        ],
+    )
+    def test_from_dict_invalid_types(self, changes):
+        key_dict = {
+            "user_id": ALICE_ID,
+            "usage": ["master"],
+            "keys": {"ed25519:abc": "abc"},
+            **changes,
+        }
+
+        with pytest.raises(ValueError, match="Cross-signing key"):
             CrossSigningKey.from_dict(key_dict)
 
 
@@ -304,6 +340,59 @@ class TestOlm:
         assert BOB_ID not in olm_machine.user_identities
         assert "Invalid master key for user @bob:example.org" in caplog.text
 
+    @pytest.mark.parametrize("kind", ["master_keys", "self_signing_keys"])
+    @pytest.mark.parametrize(
+        "changes",
+        [
+            {"keys": 5},
+            {"keys": ["ed25519:abc"]},
+            {"keys": {"ed25519:None": None}},
+            {"usage": 5},
+            {"usage": ["master", "self_signing", 5]},
+            {"usage": ["master", "self_signing", "\ud800"]},
+            {"signatures": 5},
+            {"user_id": 5},
+        ],
+    )
+    def test_malformed_key_only_skips_that_key(self, olm_machine, kind, changes):
+        def mutate(parsed_dict):
+            parsed_dict[kind][BOB_ID].update(changes)
+            # Bob comes first, Alice has to be processed nevertheless.
+            for name in ("master_keys", "self_signing_keys", "device_keys"):
+                parsed_dict[name] = {
+                    BOB_ID: parsed_dict[name][BOB_ID],
+                    ALICE_ID: parsed_dict[name][ALICE_ID],
+                }
+
+        olm_machine.cross_signing_private_keys = alice_private_keys()
+        olm_machine.users_for_key_query.update((ALICE_ID, BOB_ID))
+        response = self.keys_query(olm_machine, "keys_query_cross_signing.json", mutate)
+
+        # Alice and the devices of both users are processed.
+        assert olm_machine.is_user_verified(ALICE_ID)
+        assert not olm_machine.users_for_key_query
+        assert BOB_DEVICE_ID in response.changed[BOB_ID]
+        bob_device = olm_machine.device_store[BOB_ID][BOB_DEVICE_ID]
+
+        if kind == "master_keys":
+            assert not olm_machine.is_user_verified(BOB_ID)
+        else:
+            assert olm_machine.user_identities[BOB_ID].self_signing_key is None
+            assert not bob_device.cross_signed
+
+    def test_malformed_master_key_signature(self, olm_machine):
+        def mutate(parsed_dict):
+            parsed_dict["master_keys"][BOB_ID]["signatures"] = {
+                ALICE_ID: 5,
+                BOB_ID: {"ed25519:key": 5},
+            }
+
+        olm_machine.cross_signing_private_keys = alice_private_keys()
+        self.keys_query(olm_machine, "keys_query_cross_signing.json", mutate)
+
+        assert olm_machine.is_user_verified(ALICE_ID)
+        assert not olm_machine.is_user_verified(BOB_ID)
+
     def test_mismatched_master_key(self, olm_machine, caplog):
         def mutate(parsed_dict):
             parsed_dict["master_keys"][BOB_ID]["user_id"] = CAROL_ID
@@ -329,6 +418,110 @@ class TestOlm:
         # The device is signed by the new self-signing key.
         assert olm_machine.device_store[BOB_ID][BOB_DEVICE_ID].cross_signed
         assert olm_machine.store.load_user_identities()[BOB_ID].master_key == new_master
+
+    def reload_device(self, olm_machine, user_id, device_id):
+        return olm_machine.store.load_device_keys()[user_id][device_id]
+
+    @pytest.mark.parametrize(
+        "case",
+        ["broken_signature", "changed_ed25519_key", "no_device_keys", "unsigned"],
+    )
+    def test_cross_signed_reset_on_self_signing_key_change(self, olm_machine, case):
+        self.keys_query(olm_machine, "keys_query_cross_signing.json")
+        bob_device = olm_machine.device_store[BOB_ID][BOB_DEVICE_ID]
+        old_key = olm_machine.user_identities[BOB_ID].self_signing_key
+        assert bob_device.cross_signed
+        assert self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+        def mutate(parsed_dict):
+            device = parsed_dict["device_keys"][BOB_ID][BOB_DEVICE_ID]
+
+            if case == "broken_signature":
+                # The payload is rejected, the device isn't updated.
+                device["signatures"][BOB_ID][f"ed25519:{BOB_DEVICE_ID}"] = "A" * 86
+            elif case == "changed_ed25519_key":
+                device["keys"][f"ed25519:{BOB_DEVICE_ID}"] = public_key_from_seed(
+                    seed("other-device")
+                )
+                device["signatures"][BOB_ID][f"ed25519:{BOB_DEVICE_ID}"] = sign_json(
+                    seed("other-device"), device
+                )
+            elif case == "no_device_keys":
+                del parsed_dict["device_keys"][BOB_ID]
+            elif case == "unsigned":
+                # Only the device signature is left.
+                device["signatures"][BOB_ID] = {
+                    f"ed25519:{BOB_DEVICE_ID}": sign_json(seed("bob-device"), device)
+                }
+
+        response = self.keys_query(
+            olm_machine, "keys_query_bob_new_master.json", mutate
+        )
+        new_key = olm_machine.user_identities[BOB_ID].self_signing_key
+        assert new_key.public_key != old_key.public_key
+
+        assert not bob_device.cross_signed
+        assert not bob_device.deleted
+        assert response.changed[BOB_ID][BOB_DEVICE_ID] is bob_device
+        assert not self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+        # Alice's devices are untouched.
+        assert ALICE_ID not in response.changed
+
+    def test_cross_signed_reset_when_self_signing_key_disappears(self, olm_machine):
+        self.keys_query(olm_machine, "keys_query_cross_signing.json")
+        bob_device = olm_machine.device_store[BOB_ID][BOB_DEVICE_ID]
+        assert bob_device.cross_signed
+
+        def mutate(parsed_dict):
+            del parsed_dict["self_signing_keys"][BOB_ID]
+            del parsed_dict["device_keys"][BOB_ID]
+
+        response = self.keys_query(olm_machine, "keys_query_cross_signing.json", mutate)
+        assert olm_machine.user_identities[BOB_ID].self_signing_key is None
+
+        assert not bob_device.cross_signed
+        assert response.changed[BOB_ID][BOB_DEVICE_ID] is bob_device
+        assert not self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+    def test_cross_signed_reset_survives_failing_key_query(self, olm_machine):
+        self.keys_query(olm_machine, "keys_query_cross_signing.json")
+        assert self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+        def mutate(parsed_dict):
+            # Handling the device keys fails after the new identity was saved.
+            del parsed_dict["device_keys"][BOB_ID][BOB_DEVICE_ID]["user_id"]
+
+        with pytest.raises(KeyError):
+            self.keys_query(olm_machine, "keys_query_bob_new_master.json", mutate)
+
+        assert not self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+    def test_cross_signed_kept_by_new_self_signing_key(self, olm_machine):
+        self.keys_query(olm_machine, "keys_query_cross_signing.json")
+        old_key = olm_machine.user_identities[BOB_ID].self_signing_key
+
+        response = self.keys_query(olm_machine, "keys_query_bob_new_master.json")
+        new_key = olm_machine.user_identities[BOB_ID].self_signing_key
+        assert new_key.public_key != old_key.public_key
+
+        # The device is signed by the new self-signing key.
+        assert olm_machine.device_store[BOB_ID][BOB_DEVICE_ID].cross_signed
+        assert BOB_DEVICE_ID in response.changed[BOB_ID]
+        assert self.reload_device(olm_machine, BOB_ID, BOB_DEVICE_ID).cross_signed
+
+    def test_cross_signed_kept_without_self_signing_key_change(self, olm_machine):
+        self.keys_query(olm_machine, "keys_query_cross_signing.json")
+        bob_device = olm_machine.device_store[BOB_ID][BOB_DEVICE_ID]
+
+        def mutate(parsed_dict):
+            # The identity changes, the self-signing key doesn't.
+            del parsed_dict["master_keys"][BOB_ID]["signatures"][ALICE_ID]
+            del parsed_dict["device_keys"][BOB_ID]
+
+        response = self.keys_query(olm_machine, "keys_query_cross_signing.json", mutate)
+        assert bob_device.cross_signed
+        assert not response.changed
 
     def test_own_master_key_change(self, olm_machine, caplog):
         self.keys_query(olm_machine, "keys_query_cross_signing.json")
@@ -388,6 +581,28 @@ class TestOlm:
         # Bob reset his keys, the new master key isn't signed by us.
         self.keys_query(olm_machine, "keys_query_bob_new_master.json")
         assert not olm_machine.is_user_verified(BOB_ID)
+
+    def test_is_user_verified_without_private_master_key(self, olm_machine):
+        # A published key without a public key must not compare equal to
+        # the private master key we don't have.
+        olm_machine.user_identities[ALICE_ID] = UserIdentity(
+            ALICE_ID, CrossSigningKey(ALICE_ID, ["master"], None)
+        )
+        assert not olm_machine.is_user_verified(ALICE_ID)
+
+        olm_machine.cross_signing_private_keys = CrossSigningPrivateKeys(
+            self_signing=seed("alice-self-signing")
+        )
+        assert not olm_machine.is_user_verified(ALICE_ID)
+
+    def test_is_user_verified_with_null_master_key(self, olm_machine, caplog):
+        def mutate(parsed_dict):
+            parsed_dict["master_keys"][ALICE_ID]["keys"] = {"ed25519:None": None}
+
+        self.keys_query(olm_machine, "keys_query_cross_signing.json", mutate)
+        assert not olm_machine.is_user_verified(ALICE_ID)
+        assert ALICE_ID not in olm_machine.user_identities
+        assert "Invalid master key for user @alice:example.org" in caplog.text
 
     def test_is_user_verified_with_self_signing_key_only(self, olm_machine):
         self.keys_query(olm_machine, "keys_query_cross_signing.json")

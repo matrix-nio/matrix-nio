@@ -1807,7 +1807,9 @@ class AsyncClient(Client):
         storage key is derived from a passphrase.
 
         Raises ValueError if the passphrase doesn't match the account's secret
-        storage key or the key can't be derived from a passphrase.
+        storage key or the key can't be derived from a passphrase, which
+        includes key derivation parameters that are rejected, see
+        ``SecretStorageKeyInfo.key_from_passphrase()``.
 
         Args:
             passphrase (str): The secret storage passphrase.
@@ -1817,7 +1819,9 @@ class AsyncClient(Client):
         if isinstance(key_info, ErrorResponse):
             return key_info
 
-        key = key_info.key_from_passphrase(passphrase)
+        # The key derivation is CPU bound, don't block the event loop.
+        loop = asyncio.get_running_loop()
+        key = await loop.run_in_executor(None, key_info.key_from_passphrase, passphrase)
 
         return await self._import_cross_signing_keys(key, key_info)
 
@@ -1959,7 +1963,9 @@ class AsyncClient(Client):
         storage key is derived from a passphrase.
 
         Raises ValueError if the passphrase doesn't match the account's secret
-        storage key or the key can't be derived from a passphrase and
+        storage key or the key can't be derived from a passphrase, which
+        includes key derivation parameters that are rejected, see
+        ``SecretStorageKeyInfo.key_from_passphrase()``, and
         LocalProtocolError if secret storage or the key backup isn't set up
         for the account.
 
@@ -1971,7 +1977,9 @@ class AsyncClient(Client):
         if isinstance(key_info, ErrorResponse):
             return key_info
 
-        key = key_info.key_from_passphrase(passphrase)
+        # The key derivation is CPU bound, don't block the event loop.
+        loop = asyncio.get_running_loop()
+        key = await loop.run_in_executor(None, key_info.key_from_passphrase, passphrase)
 
         return await self._restore_key_backup(key, key_info)
 
@@ -2219,7 +2227,7 @@ class AsyncClient(Client):
     @logged_in_async
     @store_loaded
     async def verify_user(
-        self, user_id: str
+        self, user_id: str, master_key: str
     ) -> KeysSignaturesUploadResponse | KeysSignaturesUploadError:
         """Cross-sign the master key of another user.
 
@@ -2229,6 +2237,11 @@ class AsyncClient(Client):
         identity was verified out of band, e.g. by comparing the master key
         fingerprint.
 
+        The identity of a user can be replaced by any key query, e.g. while
+        the keys are being compared. The compared key therefore has to be
+        passed in, nothing is signed if it isn't the user's current master
+        key anymore.
+
         Calls receive_response() to update the client state if necessary.
 
         Returns either a `KeysSignaturesUploadResponse` if the request was
@@ -2237,11 +2250,15 @@ class AsyncClient(Client):
 
         Raises LocalProtocolError if our private user-signing key isn't known
         or our own identity isn't trusted, if the cross-signing keys of the
-        user aren't known or if one of the user's devices uses a
-        cross-signing key id as its device id.
+        user aren't known, if ``master_key`` isn't the current master key of
+        the user or if one of the user's devices uses a cross-signing key id
+        as its device id.
 
         Args:
             user_id (str): The user whose master key should be signed.
+            master_key (str): The public master key of the user that was
+                verified, as it was read from
+                ``user_identities[user_id].master_key.public_key``.
         """
         assert self.olm
         assert self.store
@@ -2272,6 +2289,12 @@ class AsyncClient(Client):
                 "query the keys first."
             )
 
+        if identity.master_key.public_key != master_key:
+            raise LocalProtocolError(
+                f"The verified master key of {user_id} ({master_key}) isn't "
+                "their current master key, compare the current key first."
+            )
+
         # The spec forbids verifying a user with a device id that collides
         # with one of their cross-signing key ids.
         key_ids = {key.public_key for key in identity.keys}
@@ -2282,13 +2305,13 @@ class AsyncClient(Client):
                     "cross-signing key id."
                 )
 
-        master_key = identity.master_key.as_dict()
-        master_key.pop("signatures", None)
-        signature = keys.sign("user_signing", master_key)
-        master_key["signatures"] = {self.user_id: {user_signing_key.key_id: signature}}
+        signed_key = identity.master_key.as_dict()
+        signed_key.pop("signatures", None)
+        signature = keys.sign("user_signing", signed_key)
+        signed_key["signatures"] = {self.user_id: {user_signing_key.key_id: signature}}
 
         response = await self.keys_signatures_upload(
-            {user_id: {identity.master_key.public_key: master_key}}
+            {user_id: {identity.master_key.public_key: signed_key}}
         )
 
         if isinstance(response, KeysSignaturesUploadResponse) and not response.failures:

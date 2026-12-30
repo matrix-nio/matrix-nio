@@ -24,7 +24,11 @@ What nio does
   :class:`nio.crypto.UserIdentity` objects, available through
   ``client.user_identities``.
 - A device that carries a valid signature by its owner's self-signing key is
-  flagged as ``OlmDevice.cross_signed``.
+  flagged as ``OlmDevice.cross_signed``. The flag is cleared when the
+  self-signing key of the owner changes, until the device is seen with a
+  signature by the new key.
+- A malformed cross-signing key is logged and skipped, it doesn't affect the
+  other keys and users of the response.
 - ``client.is_user_verified(user_id)`` tells if a user's identity is trusted:
   our own identity is trusted once we hold the private master key that
   matches the published one, another user is trusted if their master key is
@@ -75,6 +79,12 @@ with the ``pickle_key``, in the encryption store::
 A malformed or wrong recovery key raises ``ValueError``, an account without
 Secret Storage or cross-signing raises ``LocalProtocolError``.
 
+The parameters of the passphrase key derivation are part of the key
+description on the server. nio only accepts 256 bit keys and at most
+``nio.crypto.ssss.MAX_PASSPHRASE_ITERATIONS`` PBKDF2 rounds, anything else
+raises ``ValueError``. The derivation runs in an executor, so it doesn't
+block the event loop.
+
 ``sign_own_device()`` signs this device's keys with the self-signing key and
 uploads the signature, afterwards other clients of the user treat this device
 as verified. If the private master key is known, the master key is
@@ -110,15 +120,22 @@ Verifying other users
 ---------------------
 
 After a user's identity was verified out of band, for example by comparing
-the master key fingerprint (``client.user_identities[user_id].master_key
-.public_key``), the user's master key can be signed with our user-signing
-key::
+the master key fingerprint, the user's master key can be signed with our
+user-signing key::
 
-    resp = await client.verify_user("@bob:example.org")
+    master_key = client.user_identities["@bob:example.org"].master_key.public_key
+    # Show master_key and let the user compare it over a trusted channel.
+
+    resp = await client.verify_user("@bob:example.org", master_key)
     assert client.is_user_verified("@bob:example.org")
 
 The signature is uploaded and stored, ``is_user_verified()`` returns True
 from then on, also for later sessions.
+
+Read the key once and pass exactly the key that was compared: any key query,
+e.g. one of a running ``sync_forever()``, can replace the identity of a user
+in the meantime. ``verify_user()`` raises ``LocalProtocolError`` and signs
+nothing if the key isn't the user's current master key anymore.
 
 Lower-level building blocks
 ---------------------------

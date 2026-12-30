@@ -41,6 +41,10 @@ from unpaddedbase64 import decode_base64, encode_base64
 
 SECRET_STORAGE_ALGORITHM = "m.secret_storage.v1.aes-hmac-sha2"
 PASSPHRASE_ALGORITHM = "m.pbkdf2"
+# The key description comes from the server, so the cost of the passphrase
+# key derivation has to be limited. Element uses 500000 rounds, the limit
+# leaves plenty of room above that.
+MAX_PASSPHRASE_ITERATIONS = 10_000_000
 
 RECOVERY_KEY_PREFIX = b"\x8b\x01"
 _BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -152,13 +156,24 @@ def key_from_passphrase(
     )
 
 
+def _check_key_length(key: bytes) -> None:
+    if len(key) != 32:
+        raise ValueError(
+            f"Secret storage key must be 32 bytes long, got {len(key)} bytes."
+        )
+
+
 def _derive_keys(key: bytes, name: str) -> tuple[bytes, bytes]:
     """Derive the AES and MAC keys for a secret from the secret storage key.
 
     HKDF-SHA-256 with a salt of 32 zero bytes and the secret name as the
     info parameter, the first 32 bytes are the AES key and the next 32 bytes
     the MAC key.
+
+    Raises:
+        ValueError if the secret storage key has the wrong length.
     """
+    _check_key_length(key)
     derived = HKDF(key, 64, b"\x00" * 32, SHA256, context=name.encode())
     assert isinstance(derived, bytes)
     return derived[:32], derived[32:]
@@ -186,6 +201,9 @@ def encrypt_secret(key: bytes, name: str, plaintext: bytes) -> dict[str, str]:
     Returns a dictionary with the unpadded base64 encoded ``iv``,
     ``ciphertext`` and ``mac`` properties, ready to be stored under the key
     id in the ``encrypted`` property of the secret's account data event.
+
+    Raises:
+        ValueError if the secret storage key isn't 32 bytes long.
     """
     aes_key, mac_key = _derive_keys(key, name)
 
@@ -213,9 +231,9 @@ def decrypt_secret(key: bytes, name: str, encrypted: dict[str, str]) -> bytes:
             ``iv``, ``ciphertext`` and ``mac`` properties.
 
     Raises:
-        ValueError if the encrypted dictionary is malformed or the MAC check
-            fails, which usually means that the wrong secret storage key was
-            used.
+        ValueError if the secret storage key isn't 32 bytes long, the
+            encrypted dictionary is malformed or the MAC check fails, which
+            usually means that the wrong secret storage key was used.
     """
     aes_key, mac_key = _derive_keys(key, name)
 
@@ -244,7 +262,14 @@ def check_key(key: bytes, iv: str | None, mac: str | None) -> bool:
         key (bytes): The 32 byte secret storage key.
         iv (str, optional): The base64 encoded ``iv`` of the key description.
         mac (str, optional): The base64 encoded ``mac`` of the key description.
+
+    Raises:
+        ValueError if the secret storage key isn't 32 bytes long.
     """
+    # Without this a key of another length, e.g. an empty one, would pass as
+    # valid if the key description carries no ``iv`` or ``mac``.
+    _check_key_length(key)
+
     if iv is None or mac is None:
         return True
 
@@ -311,9 +336,17 @@ class SecretStorageKeyInfo:
         Args:
             passphrase (str): The user's passphrase.
 
+        The parameters of the derivation are chosen by whoever wrote the
+        key description, that is, they come from the server. Only 256 bit
+        keys and at most ``MAX_PASSPHRASE_ITERATIONS`` rounds are accepted.
+
+        This is CPU bound and can take a while, don't call it on the event
+        loop.
+
         Raises:
             ValueError if the key description carries no passphrase
-                parameters or uses an unsupported passphrase algorithm.
+                parameters, uses an unsupported passphrase algorithm, key
+                size or iteration count.
         """
         if not self.passphrase:
             raise ValueError("Secret storage key can't be derived from a passphrase.")
@@ -323,13 +356,33 @@ class SecretStorageKeyInfo:
         if algorithm != PASSPHRASE_ALGORITHM:
             raise ValueError(f"Unsupported passphrase algorithm {algorithm}.")
 
+        bits = self.passphrase.get("bits", 256)
+
+        if type(bits) is not int or bits != 256:
+            raise ValueError(
+                f"Unsupported passphrase key size {bits!r}, "
+                f"{SECRET_STORAGE_ALGORITHM} needs 256 bits."
+            )
+
+        iterations = self.passphrase.get("iterations")
+
+        if (
+            type(iterations) is not int
+            or not 1 <= iterations <= MAX_PASSPHRASE_ITERATIONS
+        ):
+            raise ValueError(
+                f"Invalid passphrase iteration count {iterations!r}, expected "
+                f"an integer between 1 and {MAX_PASSPHRASE_ITERATIONS}."
+            )
+
         return key_from_passphrase(
-            passphrase,
-            self.passphrase["salt"],
-            self.passphrase["iterations"],
-            self.passphrase.get("bits", 256),
+            passphrase, self.passphrase["salt"], iterations, bits
         )
 
     def check_key(self, key: bytes) -> bool:
-        """Check if the given secret storage key matches this key description."""
+        """Check if the given secret storage key matches this key description.
+
+        Raises:
+            ValueError if the key isn't 32 bytes long.
+        """
         return check_key(key, self.iv, self.mac)

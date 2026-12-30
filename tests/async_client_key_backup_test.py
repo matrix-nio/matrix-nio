@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from nio.crypto import (
     KeyBackupRestoreResult,
     OutboundGroupSession,
 )
-from nio.crypto.ssss import decode_recovery_key, encrypt_secret
+from nio.crypto.ssss import SecretStorageKeyInfo, decode_recovery_key, encrypt_secret
 
 BASE_URL_V3 = f"https://example.org{MATRIX_API_PATH_V3}"
 
@@ -228,6 +229,32 @@ class TestClass:
 
         result = await alice.restore_key_backup_from_passphrase(PASSPHRASE)
         assert result == KeyBackupRestoreResult("7", total=1, imported=1, failed=0)
+
+    async def test_restore_from_passphrase_off_the_event_loop(
+        self, alice, aioresponse, bobs_session, monkeypatch
+    ):
+        self.mock_secret_storage(aioresponse, "secret_storage_key_passphrase.json")
+        key_info = await alice.get_secret_storage_default_key()
+        storage_key = key_info.key_from_passphrase(PASSPHRASE)
+
+        threads = []
+        key_from_passphrase = SecretStorageKeyInfo.key_from_passphrase
+
+        def record_thread(self, passphrase):
+            threads.append(threading.current_thread())
+            return key_from_passphrase(self, passphrase)
+
+        monkeypatch.setattr(SecretStorageKeyInfo, "key_from_passphrase", record_thread)
+        self.mock_secret_storage(aioresponse, "secret_storage_key_passphrase.json")
+        self.mock_secret(aioresponse, storage_key)
+        self.mock_version(aioresponse)
+        session = bobs_session.session
+        self.mock_keys(aioresponse, {session.id: backup_entry(session)})
+
+        result = await alice.restore_key_backup_from_passphrase(PASSPHRASE)
+        assert result == KeyBackupRestoreResult("7", total=1, imported=1, failed=0)
+        assert len(threads) == 1
+        assert threads[0] is not threading.current_thread()
 
     async def test_restore_twice(self, alice, aioresponse, bobs_session):
         session = bobs_session.session

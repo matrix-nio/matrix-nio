@@ -33,10 +33,11 @@ unlocked with the recovery key or passphrase of the account, see
 ``client.restore_key_backup()`` takes the decryption key of the backup itself,
 if you have it from somewhere else.
 
-A malformed or wrong recovery key raises ``ValueError``, an account without
-Secret Storage or key backup raises ``LocalProtocolError``. Single room keys
-that can't be decrypted don't abort the restore, they are counted in
-``result.failed``.
+A malformed or wrong recovery key raises ``ValueError``, as do passphrase key
+derivation parameters that nio doesn't accept (see :doc:`cross-signing`). An
+account without Secret Storage or key backup raises ``LocalProtocolError``.
+Single room keys that can't be decrypted don't abort the restore, they are
+counted in ``result.failed``.
 
 Decrypting older messages
 -------------------------

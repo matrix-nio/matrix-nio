@@ -749,7 +749,16 @@ class Olm:
 
         return key
 
-    def _handle_cross_signing_keys(self, response: KeysQueryResponse) -> None:
+    def _handle_cross_signing_keys(
+        self,
+        response: KeysQueryResponse,
+        changed: defaultdict[str, dict[str, OlmDevice]],
+    ) -> None:
+        """Store the cross-signing identities of a key query response.
+
+        Devices that lose their ``cross_signed`` state because the
+        self-signing key of their owner changed are added to ``changed``.
+        """
         for user_id, master_dict in response.master_keys.items():
             master_key = self._parse_cross_signing_key(
                 user_id, MASTER_KEY_USAGE, master_dict
@@ -798,6 +807,24 @@ class Olm:
                     )
             else:
                 logger.info(f"Updating the cross-signing identity of user {user_id}")
+
+            previous_key = previous.self_signing_key if previous else None
+
+            if previous_key and (
+                not self_signing_key
+                or previous_key.public_key != self_signing_key.public_key
+            ):
+                # The devices were signed by the previous self-signing key.
+                # A device that is signed by the new one is flagged again
+                # when its keys are handled.
+                for device in self.device_store[user_id].values():
+                    if device.cross_signed:
+                        device.cross_signed = False
+                        changed[user_id][device.id] = device
+
+                # Save this before the new identity, the stored devices would
+                # stay flagged if handling the rest of the response fails.
+                self.store.save_device_keys(changed)
 
             self.user_identities[user_id] = identity
             self.store.save_user_identity(identity)
@@ -848,7 +875,10 @@ class Olm:
             master_public_key = self.cross_signing_private_keys.public_key(
                 MASTER_KEY_USAGE
             )
-            return master_public_key == identity.master_key.public_key
+            return (
+                master_public_key is not None
+                and master_public_key == identity.master_key.public_key
+            )
 
         own_identity = self.user_identities.get(self.user_id)
 
@@ -868,7 +898,7 @@ class Olm:
     def _handle_key_query(self, response: KeysQueryResponse) -> None:
         changed: defaultdict[str, dict[str, OlmDevice]] = defaultdict(dict)
 
-        self._handle_cross_signing_keys(response)
+        self._handle_cross_signing_keys(response, changed)
 
         for user_id, device_dict in response.device_keys.items():
             try:

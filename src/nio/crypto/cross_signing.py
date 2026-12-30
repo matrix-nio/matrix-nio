@@ -112,7 +112,14 @@ def verify_signed_json(
         key = vodozemac.Ed25519PublicKey.from_base64(public_key)
         signature = vodozemac.Ed25519Signature.from_base64(signature_base64)
         key.verify_signature(Api.to_canonical_json(unsigned).encode(), signature)
-    except (vodozemac.SignatureException, vodozemac.KeyException, TypeError):
+    except (
+        vodozemac.SignatureException,
+        vodozemac.KeyException,
+        TypeError,
+        # The object holds a string that can't be encoded, e.g. a lone
+        # surrogate.
+        UnicodeEncodeError,
+    ):
         return False
 
     return True
@@ -159,24 +166,36 @@ class CrossSigningKey:
         """Create a CrossSigningKey from a key object of a ``/keys/query`` response.
 
         Raises:
-            ValueError if the object doesn't hold exactly one ed25519 key.
+            ValueError if the object doesn't hold exactly one ed25519 key or
+                if ``keys``, ``usage`` or ``signatures`` have the wrong type.
+            KeyError if ``keys``, ``usage`` or ``user_id`` is missing.
         """
         keys = key_dict["keys"]
 
-        if len(keys) != 1:
+        if not isinstance(keys, dict) or len(keys) != 1:
             raise ValueError("Cross-signing key must hold exactly one key.")
 
         key_id, public_key = next(iter(keys.items()))
 
-        if key_id != f"ed25519:{public_key}":
+        if not isinstance(public_key, str) or key_id != f"ed25519:{public_key}":
             raise ValueError(f"Invalid cross-signing key id {key_id}.")
 
-        return cls(
-            key_dict["user_id"],
-            list(key_dict["usage"]),
-            public_key,
-            key_dict.get("signatures", {}),
-        )
+        usage = key_dict["usage"]
+
+        if not isinstance(usage, list) or not all(isinstance(u, str) for u in usage):
+            raise ValueError(
+                f"Cross-signing key {key_id} needs a list of strings as usage."
+            )
+
+        signatures = key_dict.get("signatures", {})
+
+        if not isinstance(signatures, dict):
+            raise ValueError(
+                f"Cross-signing key {key_id} needs an object as signatures, "
+                f"got {type(signatures).__name__}."
+            )
+
+        return cls(key_dict["user_id"], list(usage), public_key, signatures)
 
     def is_signed_by(self, user_id: str, key_id: str, public_key: str) -> bool:
         """Check if the key carries a valid signature by the given key."""

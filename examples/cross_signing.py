@@ -175,14 +175,20 @@ async def verify_user(client: AsyncClient, user_id: str) -> None:
         sys.exit(f"{user_id} has no cross-signing keys.")
 
     if not client.is_user_verified(user_id):
+        master_key = client.user_identities[user_id].master_key.public_key
         print(f"Master key of {user_id}:")
-        print(f"    {client.user_identities[user_id].master_key.public_key}")
+        print(f"    {master_key}")
 
         # Compare the key over a trusted channel, e.g. in person.
         if input("Is this the key the user sees on their side? (y/N) ") != "y":
             return
 
-        check(await client.verify_user(user_id))
+        # Pass the key that was displayed, the user's identity may have been
+        # replaced in the meantime.
+        try:
+            check(await client.verify_user(user_id, master_key))
+        except LocalProtocolError as e:
+            sys.exit(f"Verifying {user_id} failed: {e}")
 
         # Fetch the keys again to see what the server stored.
         await query_keys(client, user_id)

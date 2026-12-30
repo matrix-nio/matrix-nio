@@ -6,7 +6,9 @@ from hypothesis import given
 from hypothesis.strategies import binary
 from unpaddedbase64 import decode_base64, encode_base64
 
+from nio.crypto import ssss
 from nio.crypto.ssss import (
+    MAX_PASSPHRASE_ITERATIONS,
     SecretStorageKeyInfo,
     _derive_keys,
     check_key,
@@ -135,6 +137,19 @@ class TestSecrets:
         assert check_key(bytes(32), None, KEY_INFO_MAC)
         assert check_key(bytes(32), KEY_INFO_IV, None)
 
+    @pytest.mark.parametrize("key", [b"", bytes(16), bytes(64)])
+    def test_key_with_wrong_length(self, key):
+        encrypted = encrypt_secret(KEY, "m.cross_signing.master", b"secret")
+
+        with pytest.raises(ValueError, match="must be 32 bytes long"):
+            check_key(key, None, None)
+        with pytest.raises(ValueError, match="must be 32 bytes long"):
+            check_key(key, KEY_INFO_IV, KEY_INFO_MAC)
+        with pytest.raises(ValueError, match="must be 32 bytes long"):
+            decrypt_secret(key, "m.cross_signing.master", encrypted)
+        with pytest.raises(ValueError, match="must be 32 bytes long"):
+            encrypt_secret(key, "m.cross_signing.master", b"secret")
+
     def test_check_key_rust_sdk_vector(self):
         key = decode_recovery_key(RUST_SDK_BASE58_KEY_INFO["recovery_key"])
         content = RUST_SDK_BASE58_KEY_INFO["content"]
@@ -251,3 +266,94 @@ class TestSecretStorageKeyInfo:
 
         with pytest.raises(ValueError, match="Unsupported passphrase algorithm"):
             info.key_from_passphrase("passphrase")
+
+    @pytest.mark.parametrize("bits", [0, 8, 255, 512, "256", None, True, 256.0])
+    def test_key_from_passphrase_invalid_bits(self, bits, monkeypatch):
+        monkeypatch.setattr(ssss, "PBKDF2", None)
+        info = SecretStorageKeyInfo(
+            "key_id",
+            "m.secret_storage.v1.aes-hmac-sha2",
+            passphrase={
+                "algorithm": "m.pbkdf2",
+                "salt": "salt",
+                "iterations": 10,
+                "bits": bits,
+            },
+        )
+
+        with pytest.raises(ValueError, match="Unsupported passphrase key size"):
+            info.key_from_passphrase("passphrase")
+
+    def test_key_from_passphrase_explicit_bits(self):
+        passphrase = {"algorithm": "m.pbkdf2", "salt": "salt", "iterations": 10}
+        info = SecretStorageKeyInfo(
+            "key_id", "m.secret_storage.v1.aes-hmac-sha2", passphrase=passphrase
+        )
+        key = info.key_from_passphrase("passphrase")
+        assert len(key) == 32
+
+        info.passphrase = {**passphrase, "bits": 256}
+        assert info.key_from_passphrase("passphrase") == key
+
+    @pytest.mark.parametrize(
+        "iterations",
+        [
+            None,
+            "10",
+            10.0,
+            True,
+            0,
+            -1,
+            MAX_PASSPHRASE_ITERATIONS + 1,
+            2**62,
+        ],
+    )
+    def test_key_from_passphrase_invalid_iterations(self, iterations, monkeypatch):
+        # Never derive a key with these counts, the check has to come first.
+        monkeypatch.setattr(ssss, "PBKDF2", None)
+        info = SecretStorageKeyInfo(
+            "key_id",
+            "m.secret_storage.v1.aes-hmac-sha2",
+            passphrase={
+                "algorithm": "m.pbkdf2",
+                "salt": "salt",
+                "iterations": iterations,
+            },
+        )
+
+        with pytest.raises(ValueError, match="Invalid passphrase iteration count"):
+            info.key_from_passphrase("passphrase")
+
+    def test_key_from_passphrase_missing_iterations(self, monkeypatch):
+        monkeypatch.setattr(ssss, "PBKDF2", None)
+        info = SecretStorageKeyInfo(
+            "key_id",
+            "m.secret_storage.v1.aes-hmac-sha2",
+            passphrase={"algorithm": "m.pbkdf2", "salt": "salt"},
+        )
+
+        with pytest.raises(ValueError, match="Invalid passphrase iteration count"):
+            info.key_from_passphrase("passphrase")
+
+    def test_key_from_passphrase_max_iterations(self, monkeypatch):
+        calls = []
+
+        def pbkdf2(passphrase, salt, length, iterations, **kwargs):
+            calls.append(iterations)
+            return bytes(length)
+
+        monkeypatch.setattr(ssss, "PBKDF2", pbkdf2)
+        info = SecretStorageKeyInfo(
+            "key_id",
+            "m.secret_storage.v1.aes-hmac-sha2",
+            passphrase={
+                "algorithm": "m.pbkdf2",
+                "salt": "salt",
+                "iterations": MAX_PASSPHRASE_ITERATIONS,
+            },
+        )
+
+        assert info.key_from_passphrase("passphrase") == bytes(32)
+        assert calls == [MAX_PASSPHRASE_ITERATIONS]
+        # Well above what real clients use.
+        assert MAX_PASSPHRASE_ITERATIONS >= 10 * 500000
