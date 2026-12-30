@@ -22,6 +22,11 @@ All notable changes to this project will be documented in this file.
   - Events decrypted with a restored room key are never marked as `verified`.
   - The encryption store is upgraded to version 4, existing stores are migrated automatically.
 
+### Bug Fixes
+- [[#579]] Don't mark events as `verified` if they were decrypted with a room key from a key file, the file doesn't prove
+  who created the key. `import_keys()` also doesn't replace known room keys with worse ones anymore. Room keys that were
+  imported with an older version aren't affected.
+
 [#579]: https://github.com/matrix-nio/matrix-nio/pull/579
 
 ## [0.26.0] - 2026-07-23

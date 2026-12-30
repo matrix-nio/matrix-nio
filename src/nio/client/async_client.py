@@ -2064,7 +2064,7 @@ class AsyncClient(Client):
             except ValueError as e:
                 logger.warning(f"Skipping room key: {e}")
 
-        imported, rejected = self.olm.import_backup_sessions(sessions)
+        imported, rejected = self.olm.import_group_sessions(sessions)
 
         return KeyBackupRestoreResult(
             version=backup.version,
@@ -3162,6 +3162,9 @@ class AsyncClient(Client):
         The keys will be added to the current instance as well as written to
         database.
 
+        A key file doesn't prove who created the keys, events that are
+        decrypted with an imported key are never marked as verified.
+
         Args:
             infile (str): The file containing the keys.
             passphrase (str): The decryption passphrase.
@@ -3171,7 +3174,6 @@ class AsyncClient(Client):
 
         Raises the usual file errors if the file couldn't be opened.
         """
-        assert self.store
         assert self.olm
 
         loop = asyncio.get_event_loop()
@@ -3179,11 +3181,7 @@ class AsyncClient(Client):
         import_keys = partial(self.olm.import_keys_static, infile, passphrase)
         sessions = await loop.run_in_executor(None, import_keys)
 
-        for session in sessions:
-            # This could be improved by writing everything to db at once at
-            # the end
-            if self.olm.inbound_group_store.add(session):
-                self.store.save_inbound_group_session(session)
+        self.olm.import_group_sessions(sessions)
 
     @logged_in_async
     async def room_create(

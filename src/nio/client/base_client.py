@@ -1174,6 +1174,9 @@ class Client:
         The keys will be added to the current instance as well as written to
         database.
 
+        A key file doesn't prove who created the keys, events that are
+        decrypted with an imported key are never marked as verified.
+
         Args:
             infile (str): The file containing the keys.
             passphrase (str): The decryption passphrase.

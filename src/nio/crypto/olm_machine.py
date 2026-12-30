@@ -2142,6 +2142,7 @@ class Olm:
                 missing = False
                 continue
 
+            session.imported = True
             sessions.append(session)
 
         if missing:
@@ -2159,32 +2160,29 @@ class Olm:
         The keys will be added to the current instance as well as written to
         database.
 
+        A key file doesn't prove who created the keys, events that are
+        decrypted with an imported key are never marked as verified.
+
         Args:
             infile (str): The file containing the keys.
             passphrase (str): The decryption passphrase.
         """
-        sessions = Olm.import_keys_static(infile, passphrase)
-
-        for session in sessions:
-            # This could be improved by writing everything to db at once at
-            # the end
-            if self.inbound_group_store.add(session):
-                self.save_inbound_group_session(session)
+        self.import_group_sessions(Olm.import_keys_static(infile, passphrase))
 
         logger.info(f"Successfully imported encryption keys from {infile}")
 
-    def import_backup_sessions(
+    def import_group_sessions(
         self, sessions: list[InboundGroupSession]
     ) -> tuple[int, int]:
-        """Import Megolm sessions that were restored from a key backup.
+        """Import Megolm sessions from a key backup or a key file.
 
-        A session that we already know is only replaced if the restored one
-        can decrypt earlier messages. The backup isn't authenticated, so the
-        restored session additionally has to be an earlier state of the known
+        A session that we already know is only replaced if the imported one
+        can decrypt earlier messages. The source isn't authenticated, so the
+        imported session additionally has to be an earlier state of the known
         session, whose information about the sender is kept.
 
         Args:
-            sessions (list[InboundGroupSession]): The restored sessions.
+            sessions (list[InboundGroupSession]): The sessions to import.
 
         Returns a tuple with the number of imported sessions and the number
         of sessions that were rejected because they conflict with a known
@@ -2204,7 +2202,7 @@ class Olm:
                 ) or not session.is_same_ratchet(known_session):
                     logger.warning(
                         f"Rejecting session {session.id} of room {session.room_id} "
-                        "from the key backup, it conflicts with a known session."
+                        "during the import, it conflicts with a known session."
                     )
                     rejected += 1
                     continue

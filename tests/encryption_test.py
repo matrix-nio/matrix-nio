@@ -1894,9 +1894,9 @@ class TestClass:
 
         assert receiver.decrypt_event(event) is None
 
-        assert receiver.import_backup_sessions([session]) == (1, 0)
+        assert receiver.import_group_sessions([session]) == (1, 0)
         assert receiver.decrypt_event(event).body == "hello"
-        assert receiver.import_backup_sessions([self.exported_session(sender)]) == (
+        assert receiver.import_group_sessions([self.exported_session(sender)]) == (
             0,
             0,
         )
@@ -1922,7 +1922,7 @@ class TestClass:
         assert receiver.decrypt_event(first_event) is None
 
         # A session that starts later is of no use.
-        assert receiver.import_backup_sessions([self.exported_session(sender, 2)]) == (
+        assert receiver.import_group_sessions([self.exported_session(sender, 2)]) == (
             0,
             0,
         )
@@ -1931,7 +1931,7 @@ class TestClass:
         # The backup can contain any claim about the sender.
         session = self.exported_session(sender)
         session.ed25519 = "forged"
-        assert receiver.import_backup_sessions([session]) == (1, 0)
+        assert receiver.import_group_sessions([session]) == (1, 0)
 
         store = receiver.store.load_inbound_group_sessions()
         for group_store in (receiver.inbound_group_store, store):
@@ -1976,7 +1976,7 @@ class TestClass:
             assert other_ratchet.id == session.id
             other_ratchets.append(other_ratchet)
 
-        assert receiver.import_backup_sessions(
+        assert receiver.import_group_sessions(
             [other_room, other_sender, *other_ratchets]
         ) == (0, 4)
         assert list(receiver.inbound_group_store) == [known_session]
@@ -1994,7 +1994,24 @@ class TestClass:
         monkeypatch.setattr(sessions[1], "pickle", fail)
 
         with pytest.raises(OSError):
-            receiver.import_backup_sessions(sessions)
+            receiver.import_group_sessions(sessions)
 
         assert not list(receiver.inbound_group_store)
         assert not list(receiver.store.load_inbound_group_sessions())
+
+    def test_key_file_import_not_verified(self, alice_account_pair, tempdir):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+
+        key_file = os.path.join(tempdir, "keys_file")
+        sender.export_keys(key_file, "pass", count=10)
+        receiver.import_keys(key_file, "pass")
+        assert receiver.decrypt_event(event).body == "hello"
+        assert not receiver.decrypt_event(event).verified
+
+        # Keys that we already know from a better source aren't replaced.
+        assert sender.decrypt_event(event).verified
+        sender.import_keys(key_file, "pass")
+        assert sender.decrypt_event(event).verified
