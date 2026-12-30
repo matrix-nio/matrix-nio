@@ -174,6 +174,19 @@ otherwise new ones are created. Afterwards it can verify another user. See
     :linenos:
 
 
+Restoring the key backup
+------------------------
+
+A new device can't decrypt messages that were sent before it logged in. This
+program restores the room keys from the server-side key backup, which was set
+up by another client, e.g. Element, and prints the most recent messages of a
+room. See :doc:`key-backup` for the background.
+
+.. literalinclude:: ../examples/key_backup.py
+    :language: python
+    :linenos:
+
+
 Further reading and exploration
 ---------------------------------------
 
