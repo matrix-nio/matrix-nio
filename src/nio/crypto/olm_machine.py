@@ -1134,6 +1134,21 @@ class Olm:
             logger.warning(e)
             return
 
+        known_session = self.inbound_group_store.get(room_id, sender_key, session_id)
+
+        # Keep an earlier state of the session, e.g. from a key backup, it can
+        # decrypt more messages. The information about the sender is replaced,
+        # we got it from the sender this time.
+        if (
+            known_session
+            and known_session.first_known_index < session.first_known_index
+            and known_session.is_same_ratchet(session)
+        ):
+            session = known_session
+            session.ed25519 = sender_fp_key
+            session.forwarding_chain = []
+            session.imported = False
+
         self.inbound_group_store.add(session)
         self.save_inbound_group_session(session)
 

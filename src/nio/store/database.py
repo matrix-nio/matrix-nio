@@ -337,9 +337,12 @@ class MatrixStore:
 
         return store
 
-    @use_database
+    @use_database_atomic
     def save_inbound_group_session(self, session):
         """Save the provided Megolm inbound group session to the database.
+
+        A stored session with the same id is updated, unless it belongs to
+        another room or sender.
 
         Args:
             session (InboundGroupSession): The session to save.
@@ -347,19 +350,38 @@ class MatrixStore:
         account = self._get_account()
         assert account
 
+        pickle = session.pickle(self.pickle_key)
+
         MegolmInboundSessions.insert(
             sender_key=session.sender_key,
             account=account,
             fp_key=session.ed25519,
             room_id=session.room_id,
-            session=session.pickle(self.pickle_key),
+            session=pickle,
             session_id=session.id,
             imported=session.imported,
         ).on_conflict_ignore().execute()
 
-        MegolmInboundSessions.update(
-            {MegolmInboundSessions.session: session.pickle(self.pickle_key)}
-        ).where(MegolmInboundSessions.session_id == session.id).execute()
+        updated = (
+            MegolmInboundSessions.update(
+                {
+                    MegolmInboundSessions.session: pickle,
+                    MegolmInboundSessions.fp_key: session.ed25519,
+                    MegolmInboundSessions.imported: session.imported,
+                }
+            )
+            .where(
+                (MegolmInboundSessions.session_id == session.id)
+                & (MegolmInboundSessions.room_id == session.room_id)
+                & (MegolmInboundSessions.sender_key == session.sender_key)
+            )
+            .execute()
+        )
+
+        if not updated:
+            return
+
+        ForwardedChains.delete().where(ForwardedChains.session == session.id).execute()
 
         # TODO, use replace many here
         for chain in session.forwarding_chain:

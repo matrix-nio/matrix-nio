@@ -2015,3 +2015,82 @@ class TestClass:
         assert sender.decrypt_event(event).verified
         sender.import_keys(key_file, "pass")
         assert sender.decrypt_event(event).verified
+
+    def test_received_session_keeps_earlier_state(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "first")
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+
+        restored = self.exported_session(sender)
+        restored.ed25519 = "claimed"
+        restored.forwarding_chain = ["claimed"]
+        receiver.import_group_sessions([restored])
+        assert not receiver.decrypt_event(event).verified
+
+        # The sender shares the session again, starting at the second message.
+        outbound_session = sender.outbound_group_sessions[TEST_ROOM]
+        assert outbound_session.message_index == 1
+        receiver.create_group_session(
+            restored.sender_key,
+            sender.account.identity_keys["ed25519"],
+            TEST_ROOM,
+            outbound_session.id,
+            outbound_session.session_key,
+        )
+        assert receiver.decrypt_event(event).verified
+
+        receiver.inbound_group_store = receiver.store.load_inbound_group_sessions()
+        assert receiver.decrypt_event(event).body == "first"
+        assert receiver.decrypt_event(event).verified
+
+    def test_received_session_replaces_forged_state(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        self.encrypt_message(sender, "first")
+        outbound_session = sender.outbound_group_sessions[TEST_ROOM]
+        session_key = outbound_session.session_key
+        event = self.encrypt_message(sender, "second")
+
+        restored = self.exported_session(sender)
+        forged_key = bytearray(decode_base64(restored.export_session(0)))
+        forged_key[10] ^= 1
+        forged = InboundGroupSession.import_session(
+            encode_base64(bytes(forged_key)),
+            restored.ed25519,
+            restored.sender_key,
+            TEST_ROOM,
+        )
+        forged.imported = True
+        assert receiver.import_group_sessions([forged]) == (1, 0)
+        assert receiver.decrypt_event(event) is None
+
+        receiver.create_group_session(
+            restored.sender_key,
+            restored.ed25519,
+            TEST_ROOM,
+            outbound_session.id,
+            session_key,
+        )
+        receiver.inbound_group_store = receiver.store.load_inbound_group_sessions()
+        assert receiver.decrypt_event(event).body == "second"
+
+    def test_saving_does_not_touch_session_of_other_sender(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        session = self.exported_session(sender)
+        receiver.save_inbound_group_session(session)
+
+        other_session = self.exported_session(sender, 1)
+        other_session.sender_key = "other"
+        other_session.ed25519 = "other"
+        other_session.forwarding_chain = ["other"]
+        other_session.imported = False
+        receiver.save_inbound_group_session(other_session)
+
+        (stored_session,) = receiver.store.load_inbound_group_sessions()
+        assert stored_session.first_known_index == 0
+        assert stored_session.sender_key == session.sender_key
+        assert stored_session.ed25519 == session.ed25519
+        assert stored_session.forwarding_chain == []
+        assert stored_session.imported

@@ -26,6 +26,8 @@ All notable changes to this project will be documented in this file.
 - [[#579]] Don't mark events as `verified` if they were decrypted with a room key from a key file, the file doesn't prove
   who created the key. `import_keys()` also doesn't replace known room keys with worse ones anymore. Room keys that were
   imported with an older version aren't affected.
+- [[#579]] Keep the earlier state of a known room key if the key is received again, older messages could not be decrypted
+  anymore. The stored information about the sender of a room key is now updated as well.
 
 [#579]: https://github.com/matrix-nio/matrix-nio/pull/579
 

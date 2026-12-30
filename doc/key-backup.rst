@@ -52,9 +52,13 @@ Trust
 The backup is encrypted, but it doesn't prove where a room key came from: the
 homeserver could add room keys of its own and claim an arbitrary sender. Events
 that were decrypted with a restored room key are therefore never marked as
-``verified``, even if the device of the sender is verified. For the same
-reason a restored room key only replaces a known one if it is an earlier state
-of the same key.
+``verified``, even if the device of the sender is verified. This only changes
+if the same room key is also received from the device of the sender. For the
+same reason a restored room key only replaces a known one if it is an earlier
+state of the same key.
+
+The same applies to room keys that are imported from a file with
+``client.import_keys()``.
 
 Long-running clients
 --------------------
@@ -71,7 +75,7 @@ Long-running clients
   aren't part of the backup, so keep the encryption store.
 - The whole backup is downloaded with a single request. For a very large backup
   you may need to raise ``AsyncClientConfig.request_timeout``. Saving the room
-  keys blocks the event loop, roughly a second for every few thousand new keys.
+  keys blocks the event loop, roughly a second for every thousand new keys.
 
 Not implemented
 ---------------
