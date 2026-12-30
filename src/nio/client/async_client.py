@@ -175,6 +175,10 @@ from ..responses import (
     RoomInviteResponse,
     RoomKeyRequestError,
     RoomKeyRequestResponse,
+    RoomKeysError,
+    RoomKeysResponse,
+    RoomKeysVersionError,
+    RoomKeysVersionResponse,
     RoomKickError,
     RoomKickResponse,
     RoomKnockError,
@@ -239,6 +243,12 @@ from .base_client import (
 
 if ENCRYPTION_ENABLED:
     from ..crypto import CrossSigningPrivateKeys, UserIdentity
+    from ..crypto.key_backup import (
+        KEY_BACKUP_ALGORITHM,
+        KEY_BACKUP_SECRET,
+        BackupDecryptionKey,
+        KeyBackupRestoreResult,
+    )
 
 _ShareGroupSessionT = ShareGroupSessionError | ShareGroupSessionResponse
 
@@ -1871,6 +1881,195 @@ class AsyncClient(Client):
         self.store.save_cross_signing_private_keys(keys)
 
         return keys
+
+    @logged_in_async
+    async def room_keys_version(
+        self,
+    ) -> RoomKeysVersionResponse | RoomKeysVersionError:
+        """Get information about the latest server-side key backup.
+
+        Calls receive_response() to update the client state if necessary.
+
+        Returns either a `RoomKeysVersionResponse` if the request was
+        successful or a `RoomKeysVersionError` if there was an error with the
+        request, its status code is ``M_NOT_FOUND`` if there is no backup.
+        """
+        method, path = Api.room_keys_version(self.access_token)
+
+        return await self._send(RoomKeysVersionResponse, method, path)
+
+    @logged_in_async
+    async def room_keys(self, version: str) -> RoomKeysResponse | RoomKeysError:
+        """Get all, still encrypted, room keys from a server-side key backup.
+
+        This is the low-level download, ``restore_key_backup()`` additionally
+        decrypts and stores the room keys.
+
+        Calls receive_response() to update the client state if necessary.
+
+        Returns either a `RoomKeysResponse` if the request was successful or
+        a `RoomKeysError` if there was an error with the request.
+
+        Args:
+            version (str): The version of the backup, see
+                ``room_keys_version()``.
+        """
+        method, path = Api.room_keys(self.access_token, version)
+
+        return await self._send(RoomKeysResponse, method, path)
+
+    @logged_in_async
+    @store_loaded
+    async def restore_key_backup_from_recovery_key(
+        self, recovery_key: str
+    ) -> KeyBackupRestoreResult | ErrorResponse:
+        """Restore the room keys from the server-side key backup.
+
+        The recovery key is checked against the default secret storage key
+        and used to get the decryption key of the backup from secret storage.
+        See ``restore_key_backup()`` for how the room keys are restored.
+
+        Returns either a `KeyBackupRestoreResult` or an `ErrorResponse` if
+        one of the requests failed.
+
+        Raises ValueError if the recovery key is malformed or doesn't match
+        the account's secret storage key and LocalProtocolError if secret
+        storage or the key backup isn't set up for the account.
+
+        Args:
+            recovery_key (str): The recovery key as shown to the user by the
+                client that set up secret storage.
+        """
+        key = decode_recovery_key(recovery_key)
+        key_info = await self.get_secret_storage_default_key()
+
+        if isinstance(key_info, ErrorResponse):
+            return key_info
+
+        return await self._restore_key_backup(key, key_info)
+
+    @logged_in_async
+    @store_loaded
+    async def restore_key_backup_from_passphrase(
+        self, passphrase: str
+    ) -> KeyBackupRestoreResult | ErrorResponse:
+        """Restore the room keys from the server-side key backup.
+
+        Like ``restore_key_backup_from_recovery_key()`` but the secret
+        storage key is derived from a passphrase.
+
+        Raises ValueError if the passphrase doesn't match the account's secret
+        storage key or the key can't be derived from a passphrase.
+
+        Args:
+            passphrase (str): The secret storage passphrase.
+        """
+        key_info = await self.get_secret_storage_default_key()
+
+        if isinstance(key_info, ErrorResponse):
+            return key_info
+
+        key = key_info.key_from_passphrase(passphrase)
+
+        return await self._restore_key_backup(key, key_info)
+
+    async def _restore_key_backup(
+        self, key: bytes, key_info: SecretStorageKeyInfo
+    ) -> KeyBackupRestoreResult | ErrorResponse:
+        if not key_info.check_key(key):
+            raise ValueError("The key doesn't match the account's secret storage key.")
+
+        secret = await self.get_secret(KEY_BACKUP_SECRET, key, key_info)
+
+        if isinstance(secret, GetAccountDataError):
+            if secret.status_code == "M_NOT_FOUND":
+                raise LocalProtocolError(
+                    "No key backup decryption key found in secret storage."
+                )
+            return secret
+
+        return await self.restore_key_backup(decode_base64(secret.decode()))
+
+    @logged_in_async
+    @store_loaded
+    async def restore_key_backup(
+        self, decryption_key: bytes
+    ) -> KeyBackupRestoreResult | ErrorResponse:
+        """Restore the room keys from the server-side key backup.
+
+        All room keys of the latest backup are downloaded, decrypted and
+        saved in the encryption store. Room keys that are malformed are
+        skipped, already known ones are kept unless the backup allows to
+        decrypt earlier messages. This can be repeated at any time to fetch
+        room keys that were added to the backup in the meantime.
+
+        Events that are decrypted with a restored room key are never marked
+        as verified, since the backup doesn't prove who created the key.
+
+        Returns either a `KeyBackupRestoreResult` or an `ErrorResponse` if
+        one of the requests failed.
+
+        Raises ValueError if the decryption key is malformed and
+        LocalProtocolError if the account has no key backup, the backup uses
+        an unsupported algorithm or the key belongs to another backup.
+
+        Args:
+            decryption_key (bytes): The private key of the backup. Use
+                ``restore_key_backup_from_recovery_key()`` to get it from
+                secret storage.
+        """
+        assert self.olm
+
+        backup_key = BackupDecryptionKey(decryption_key)
+        backup = await self.room_keys_version()
+
+        if isinstance(backup, RoomKeysVersionError):
+            if backup.status_code == "M_NOT_FOUND":
+                raise LocalProtocolError("The account has no key backup.")
+            return backup
+
+        if backup.algorithm != KEY_BACKUP_ALGORITHM:
+            raise LocalProtocolError(
+                f"Key backup version {backup.version} uses the unsupported "
+                f"algorithm {backup.algorithm}."
+            )
+
+        if backup.auth_data.get("public_key") != backup_key.public_key:
+            raise LocalProtocolError(
+                "The decryption key doesn't belong to the latest key backup, "
+                f"version {backup.version}."
+            )
+
+        response = await self.room_keys(backup.version)
+
+        if isinstance(response, RoomKeysError):
+            return response
+
+        entries = [
+            (room_id, session_id, key_data)
+            for room_id, room_sessions in response.rooms.items()
+            for session_id, key_data in room_sessions.items()
+        ]
+        sessions = []
+
+        for i, entry in enumerate(entries):
+            # Don't block the event loop while decrypting a large backup.
+            if i % 200 == 0:
+                await asyncio.sleep(0)
+
+            try:
+                sessions.append(backup_key.decrypt_session(*entry))
+            except ValueError as e:
+                logger.warning(f"Skipping room key: {e}")
+
+        imported, rejected = self.olm.import_backup_sessions(sessions)
+
+        return KeyBackupRestoreResult(
+            version=backup.version,
+            total=len(entries),
+            imported=imported,
+            failed=len(entries) - len(sessions) + rejected,
+        )
 
     @logged_in_async
     @store_loaded
