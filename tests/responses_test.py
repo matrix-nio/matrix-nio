@@ -38,6 +38,10 @@ from nio.responses import (
     RoomContextError,
     RoomContextResponse,
     RoomCreateResponse,
+    RoomKeysError,
+    RoomKeysResponse,
+    RoomKeysVersionError,
+    RoomKeysVersionResponse,
     RoomForgetResponse,
     RoomKeyRequestError,
     RoomKeyRequestResponse,
@@ -173,6 +177,51 @@ class TestClass:
 
         response = KeysSignaturesUploadResponse.from_dict({"failures": "invalid"})
         assert isinstance(response, KeysSignaturesUploadError)
+
+    def test_room_keys_version(self):
+        parsed_dict = {
+            "algorithm": "m.megolm_backup.v1.curve25519-aes-sha2",
+            "auth_data": {"public_key": "abcdefg", "signatures": {}},
+            "count": 42,
+            "etag": "anopaquestring",
+            "version": "1",
+        }
+        response = RoomKeysVersionResponse.from_dict(parsed_dict)
+        assert isinstance(response, RoomKeysVersionResponse)
+        assert response.version == "1"
+        assert response.algorithm == parsed_dict["algorithm"]
+        assert response.auth_data == parsed_dict["auth_data"]
+        assert response.count == 42
+        assert response.etag == "anopaquestring"
+
+        response = RoomKeysVersionResponse.from_dict(
+            {"errcode": "M_NOT_FOUND", "error": "No current backup version"}
+        )
+        assert isinstance(response, RoomKeysVersionError)
+        assert response.status_code == "M_NOT_FOUND"
+
+    def test_room_keys(self):
+        sessions = {"session1": {"session_data": {}}, "session2": "malformed"}
+        response = RoomKeysResponse.from_dict(
+            {
+                "rooms": {
+                    "!good:example.org": {"sessions": sessions},
+                    "!no_sessions:example.org": {},
+                    "!bad_sessions:example.org": {"sessions": []},
+                    "!bad:example.org": None,
+                }
+            }
+        )
+        assert isinstance(response, RoomKeysResponse)
+        assert response.rooms == {"!good:example.org": sessions}
+
+        response = RoomKeysResponse.from_dict({"rooms": {}})
+        assert isinstance(response, RoomKeysResponse)
+        assert response.rooms == {}
+
+        for parsed_dict in ({"errcode": "M_NOT_FOUND", "error": "Unknown"}, {}):
+            response = RoomKeysResponse.from_dict(parsed_dict)
+            assert isinstance(response, RoomKeysError)
 
     def test_get_account_data(self):
         parsed_dict = _load_response("tests/data/cross_signing/default_key.json")

@@ -168,6 +168,10 @@ __all__ = [
     "PresenceSetError",
     "RoomKeyRequestResponse",
     "RoomKeyRequestError",
+    "RoomKeysError",
+    "RoomKeysResponse",
+    "RoomKeysVersionError",
+    "RoomKeysVersionResponse",
     "ThumbnailResponse",
     "ThumbnailError",
     "ToDeviceResponse",
@@ -604,6 +608,14 @@ class KeysSignaturesUploadError(ErrorResponse):
 
 
 class GetAccountDataError(ErrorResponse):
+    pass
+
+
+class RoomKeysVersionError(ErrorResponse):
+    pass
+
+
+class RoomKeysError(ErrorResponse):
     pass
 
 
@@ -1697,6 +1709,68 @@ class GetAccountDataResponse(Response):
             return GetAccountDataError.from_dict(parsed_dict)
 
         return cls(event_type, parsed_dict)
+
+
+@dataclass
+class RoomKeysVersionResponse(Response):
+    """A response describing the latest server-side key backup.
+
+    Attributes:
+        version (str): The version of the backup.
+        algorithm (str): The algorithm the backup is encrypted with.
+        auth_data (Dict): Algorithm dependent data, usually holds the public
+            key of the backup.
+        count (int): The number of room keys in the backup.
+        etag (str): An opaque string that changes with the contents of the
+            backup.
+    """
+
+    version: str = field()
+    algorithm: str = field()
+    auth_data: dict[str, Any] = field()
+    count: int = field()
+    etag: str = field()
+
+    @classmethod
+    @verify(Schemas.room_keys_version, RoomKeysVersionError)
+    def from_dict(
+        cls, parsed_dict: dict[Any, Any]
+    ) -> RoomKeysVersionResponse | ErrorResponse:
+        return cls(
+            parsed_dict["version"],
+            parsed_dict["algorithm"],
+            parsed_dict["auth_data"],
+            parsed_dict["count"],
+            parsed_dict["etag"],
+        )
+
+
+@dataclass
+class RoomKeysResponse(Response):
+    """A response containing the room keys of a server-side key backup.
+
+    Attributes:
+        rooms (Dict): A map from room id to a map from session id to the
+            encrypted ``KeyBackupData`` object. The objects aren't validated.
+    """
+
+    rooms: dict[str, dict[str, Any]] = field()
+
+    @classmethod
+    @verify(Schemas.room_keys, RoomKeysError)
+    def from_dict(cls, parsed_dict: dict[Any, Any]) -> RoomKeysResponse | ErrorResponse:
+        rooms = {}
+
+        for room_id, room in parsed_dict["rooms"].items():
+            sessions = room.get("sessions") if isinstance(room, dict) else None
+
+            if not isinstance(sessions, dict):
+                logger.warning(f"Ignoring malformed room {room_id} in the key backup.")
+                continue
+
+            rooms[room_id] = sessions
+
+        return cls(rooms)
 
 
 @dataclass

@@ -1790,6 +1790,26 @@ class Schemas:
         },
     }
 
+    room_keys_version = {
+        "type": "object",
+        "properties": {
+            "algorithm": {"type": "string"},
+            "auth_data": {"type": "object"},
+            "count": {"type": "integer"},
+            "etag": {"type": "string"},
+            "version": {"type": "string"},
+        },
+        "required": ["algorithm", "auth_data", "count", "etag", "version"],
+    }
+
+    # Malformed sessions are skipped one by one when they are decrypted, so a
+    # single bad session doesn't invalidate the whole backup.
+    room_keys = {
+        "type": "object",
+        "properties": {"rooms": {"type": "object"}},
+        "required": ["rooms"],
+    }
+
     # A single session of a key backup, still encrypted.
     key_backup_data = {
         "type": "object",

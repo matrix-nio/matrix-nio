@@ -133,3 +133,15 @@ class TestClass:
         method, path, data = api.keys_signatures_upload(token, signatures)
         assert (method, path) == ("POST", expected_path)
         assert json.loads(data) == signatures
+
+    def test_room_keys(self) -> None:
+        token = "SECRET_TOKEN"
+
+        assert Api.room_keys_version(token) == (
+            "GET",
+            f"{MATRIX_API_PATH_V3}/room_keys/version?access_token={token}",
+        )
+        assert Api.room_keys(token, "1&2") == (
+            "GET",
+            f"{MATRIX_API_PATH_V3}/room_keys/keys?access_token={token}&version=1%262",
+        )

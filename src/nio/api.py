@@ -1375,6 +1375,35 @@ class Api:
         return "POST", Api._build_path(path, query_parameters), Api.to_json(signatures)
 
     @staticmethod
+    def room_keys_version(access_token: str) -> tuple[str, str]:
+        """Get information about the latest server-side key backup.
+
+        Returns the HTTP method and HTTP path for the request.
+
+        Args:
+            access_token (str): The access token to be used with the request.
+        """
+        query_parameters = {"access_token": access_token}
+        path = ["room_keys", "version"]
+
+        return "GET", Api._build_path(path, query_parameters)
+
+    @staticmethod
+    def room_keys(access_token: str, version: str) -> tuple[str, str]:
+        """Get all room keys from a server-side key backup.
+
+        Returns the HTTP method and HTTP path for the request.
+
+        Args:
+            access_token (str): The access token to be used with the request.
+            version (str): The version of the backup.
+        """
+        query_parameters = {"access_token": access_token, "version": version}
+        path = ["room_keys", "keys"]
+
+        return "GET", Api._build_path(path, query_parameters)
+
+    @staticmethod
     def to_device(
         access_token: str,
         event_type: str,
