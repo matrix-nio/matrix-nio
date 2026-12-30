@@ -77,7 +77,7 @@ class TestClass:
     def test_wrong_key(self):
         key = BackupDecryptionKey.from_base64(VECTOR["wrong_decryption_key"])
 
-        with pytest.raises(ValueError, match="Can't decrypt session"):
+        with pytest.raises(ValueError, match="Can't restore session"):
             key.decrypt_session(
                 VECTOR["room_id"],
                 VECTOR["session"]["session_id"],
@@ -130,7 +130,9 @@ class TestClass:
         with pytest.raises(ValueError, match="Malformed session"):
             key.decrypt_session(ROOM_ID, "session", key_data)
 
-    @pytest.mark.parametrize("plaintext", [b"", b"no json", b"\xff\xfe", b"[]", b"1"])
+    @pytest.mark.parametrize(
+        "plaintext", [b"", b"no json", b"\xff\xfe", b"[]", b"1", b"[" * 200000]
+    )
     def test_malformed_plaintext(self, key, plaintext):
         with pytest.raises(ValueError):
             key.decrypt_session(ROOM_ID, "session", encrypt(key, plaintext))
@@ -141,7 +143,8 @@ class TestClass:
             ("algorithm", "m.megolm.v2"),
             ("algorithm", None),
             ("forwarding_curve25519_key_chain", [1]),
-            ("sender_claimed_keys", {}),
+            ("sender_claimed_keys", None),
+            ("sender_claimed_keys", {"ed25519": 1}),
             ("sender_key", None),
             ("session_key", "AAAA"),
             ("session_key", ""),
@@ -151,8 +154,21 @@ class TestClass:
         session_data[field] = value
         key_data = encrypt(key, json.dumps(session_data).encode())
 
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=re.escape(session.id)) as e:
             key.decrypt_session(ROOM_ID, session.id, key_data)
+
+        assert session.export_session(0) not in str(e.value)
+
+    def test_optional_session_data(self, key, session, session_data):
+        """matrix-rust-sdk accepts sessions without this information."""
+        session_data["sender_claimed_keys"] = {}
+        del session_data["forwarding_curve25519_key_chain"]
+        key_data = encrypt(key, json.dumps(session_data).encode())
+
+        restored = key.decrypt_session(ROOM_ID, session.id, key_data)
+        assert restored.id == session.id
+        assert restored.ed25519 == ""
+        assert restored.forwarding_chain == []
 
     def test_errors_do_not_leak_keys(self, key, session, session_data):
         del session_data["sender_key"]
@@ -166,5 +182,7 @@ class TestClass:
     def test_session_id_mismatch(self, key, session, session_data):
         key_data = encrypt(key, json.dumps(session_data).encode())
 
-        with pytest.raises(ValueError, match="lists session"):
+        with pytest.raises(
+            ValueError, match=f"contains session {re.escape(session.id)}"
+        ):
             key.decrypt_session(ROOM_ID, encode_base64(b"\0" * 32), key_data)

@@ -1959,7 +1959,9 @@ class AsyncClient(Client):
         storage key is derived from a passphrase.
 
         Raises ValueError if the passphrase doesn't match the account's secret
-        storage key or the key can't be derived from a passphrase.
+        storage key or the key can't be derived from a passphrase and
+        LocalProtocolError if secret storage or the key backup isn't set up
+        for the account.
 
         Args:
             passphrase (str): The secret storage passphrase.

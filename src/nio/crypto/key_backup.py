@@ -134,6 +134,21 @@ class BackupDecryptionKey:
             )
             data = json.loads(plaintext)
             validate_json(data, Schemas.key_backup_session_data)
+
+            if data["algorithm"] != _MEGOLM_ALGORITHM:
+                raise ValueError(f"unsupported algorithm {data['algorithm']}")
+
+            # Other clients leave out what they don't know about the sender.
+            session = InboundGroupSession.import_session(
+                data["session_key"],
+                data["sender_claimed_keys"].get("ed25519", ""),
+                data["sender_key"],
+                room_id,
+                data.get("forwarding_curve25519_key_chain"),
+            )
+
+            if session.id != session_id:
+                raise ValueError(f"it contains session {session.id}")
         except ValidationError as e:
             # The string representation of the error would contain the keys.
             path = ".".join(str(p) for p in e.absolute_path) or "session"
@@ -141,31 +156,11 @@ class BackupDecryptionKey:
                 f"Malformed session {session_id} of room {room_id} in the key "
                 f"backup: invalid or incomplete {path}."
             ) from None
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             raise ValueError(
-                f"Can't decrypt session {session_id} of room {room_id} in the "
-                f"key backup: {e}"
+                f"Can't restore session {session_id} of room {room_id} from "
+                f"the key backup: {e}"
             ) from None
-
-        if data["algorithm"] != _MEGOLM_ALGORITHM:
-            raise ValueError(
-                f"Unsupported algorithm {data['algorithm']} of session "
-                f"{session_id} in the key backup."
-            )
-
-        session = InboundGroupSession.import_session(
-            data["session_key"],
-            data["sender_claimed_keys"]["ed25519"],
-            data["sender_key"],
-            room_id,
-            data["forwarding_curve25519_key_chain"],
-        )
-
-        if session.id != session_id:
-            raise ValueError(
-                f"The key backup lists session {session.id} of room {room_id} "
-                f"as {session_id}."
-            )
 
         session.imported = True
 

@@ -2198,23 +2198,18 @@ class Olm:
             known_session = known.get(session.id)
 
             if known_session:
-                index = known_session.first_known_index
-                same_origin = (session.room_id, session.sender_key) == (
+                if (session.room_id, session.sender_key) != (
                     known_session.room_id,
                     known_session.sender_key,
-                )
-
-                if same_origin and session.first_known_index >= index:
-                    continue
-
-                if not same_origin or session.export_session(
-                    index
-                ) != known_session.export_session(index):
+                ) or not session.is_same_ratchet(known_session):
                     logger.warning(
                         f"Rejecting session {session.id} of room {session.room_id} "
                         "from the key backup, it conflicts with a known session."
                     )
                     rejected += 1
+                    continue
+
+                if session.first_known_index >= known_session.first_known_index:
                     continue
 
                 session.ed25519 = known_session.ed25519

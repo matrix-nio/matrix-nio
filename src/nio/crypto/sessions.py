@@ -310,6 +310,16 @@ class InboundGroupSession:
         assert session
         return session.to_base64()
 
+    def is_same_ratchet(self, other: InboundGroupSession) -> bool:
+        """Check if both sessions are states of the same Megolm session.
+
+        The session id alone doesn't prove that, since the ratchet of an
+        imported session isn't authenticated.
+        """
+        index = max(self.first_known_index, other.first_known_index)
+
+        return self.export_session(index) == other.export_session(index)
+
     @classmethod
     def from_pickle(
         cls,

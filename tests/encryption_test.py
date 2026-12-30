@@ -9,6 +9,7 @@ from shutil import copyfile
 import pytest
 import vodozemac
 from helpers import faker
+from unpaddedbase64 import decode_base64, encode_base64
 
 from nio._compat import package_installed
 from nio.crypto import (
@@ -1945,7 +1946,7 @@ class TestClass:
         assert receiver.decrypt_event(first_event).body == "first"
         assert receiver.decrypt_event(second_event).body == "second"
 
-    def test_backup_import_rejects_conflicts(self, alice_account_pair, monkeypatch):
+    def test_backup_import_rejects_conflicts(self, alice_account_pair):
         sender, receiver = alice_account_pair
         sender.create_outbound_group_session(TEST_ROOM)
         known_session = self.exported_session(sender, 1)
@@ -1956,12 +1957,28 @@ class TestClass:
         other_room.room_id = "!other:example.org"
         other_sender = self.exported_session(sender)
         other_sender.sender_key = "forged"
-        other_ratchet = self.exported_session(sender)
-        monkeypatch.setattr(other_ratchet, "export_session", lambda index: "forged")
+
+        # The export format isn't signed, so the ratchet can be replaced while
+        # the session id stays the same.
+        other_ratchets = []
+        for message_index in (0, 1):
+            session = self.exported_session(sender, message_index)
+            session_key = bytearray(
+                decode_base64(session.export_session(message_index))
+            )
+            session_key[10] ^= 1
+            other_ratchet = InboundGroupSession.import_session(
+                encode_base64(bytes(session_key)),
+                session.ed25519,
+                session.sender_key,
+                TEST_ROOM,
+            )
+            assert other_ratchet.id == session.id
+            other_ratchets.append(other_ratchet)
 
         assert receiver.import_backup_sessions(
-            [other_room, other_sender, other_ratchet]
-        ) == (0, 3)
+            [other_room, other_sender, *other_ratchets]
+        ) == (0, 4)
         assert list(receiver.inbound_group_store) == [known_session]
 
     def test_backup_import_is_atomic(self, alice_account_pair, monkeypatch):

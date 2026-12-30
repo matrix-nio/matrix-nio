@@ -1837,7 +1837,6 @@ class Schemas:
             "sender_claimed_keys": {
                 "type": "object",
                 "properties": {"ed25519": {"type": "string"}},
-                "required": ["ed25519"],
             },
             "forwarding_curve25519_key_chain": {
                 "type": "array",
@@ -1849,7 +1848,6 @@ class Schemas:
             "session_key",
             "sender_key",
             "sender_claimed_keys",
-            "forwarding_curve25519_key_chain",
         ],
     }
 
