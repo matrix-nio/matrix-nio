@@ -335,6 +335,25 @@ class TestSecretStorageKeyInfo:
         with pytest.raises(ValueError, match="Invalid passphrase iteration count"):
             info.key_from_passphrase("passphrase")
 
+    @pytest.mark.parametrize("salt", [{}, {"salt": None}, {"salt": 5}])
+    def test_key_from_passphrase_invalid_salt(self, salt):
+        info = SecretStorageKeyInfo(
+            "key_id",
+            "m.secret_storage.v1.aes-hmac-sha2",
+            passphrase={"algorithm": "m.pbkdf2", "iterations": 10, **salt},
+        )
+
+        with pytest.raises(ValueError, match="Invalid passphrase salt"):
+            info.key_from_passphrase("passphrase")
+
+    def test_key_from_passphrase_parameters_not_a_dict(self):
+        info = SecretStorageKeyInfo(
+            "key_id", "m.secret_storage.v1.aes-hmac-sha2", passphrase="m.pbkdf2"
+        )
+
+        with pytest.raises(ValueError, match="Invalid passphrase parameters"):
+            info.key_from_passphrase("passphrase")
+
     def test_key_from_passphrase_max_iterations(self, monkeypatch):
         calls = []
 

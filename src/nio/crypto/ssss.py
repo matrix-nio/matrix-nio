@@ -344,12 +344,18 @@ class SecretStorageKeyInfo:
         loop.
 
         Raises:
-            ValueError if the key description carries no passphrase
-                parameters, uses an unsupported passphrase algorithm, key
-                size or iteration count.
+            ValueError if the key description carries no or invalid
+                passphrase parameters, uses an unsupported passphrase
+                algorithm, key size or iteration count.
         """
         if not self.passphrase:
             raise ValueError("Secret storage key can't be derived from a passphrase.")
+
+        if not isinstance(self.passphrase, dict):
+            raise ValueError(
+                f"Invalid passphrase parameters {self.passphrase!r}, expected a "
+                "dictionary."
+            )
 
         algorithm = self.passphrase.get("algorithm")
 
@@ -375,9 +381,12 @@ class SecretStorageKeyInfo:
                 f"an integer between 1 and {MAX_PASSPHRASE_ITERATIONS}."
             )
 
-        return key_from_passphrase(
-            passphrase, self.passphrase["salt"], iterations, bits
-        )
+        salt = self.passphrase.get("salt")
+
+        if not isinstance(salt, str):
+            raise ValueError(f"Invalid passphrase salt {salt!r}, expected a string.")
+
+        return key_from_passphrase(passphrase, salt, iterations, bits)
 
     def check_key(self, key: bytes) -> bool:
         """Check if the given secret storage key matches this key description.
