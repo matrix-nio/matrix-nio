@@ -189,6 +189,7 @@ class MegolmInboundSessions(Model):
     room_id = TextField()
     session = ByteField()
     session_id = TextField(primary_key=True)
+    imported = BooleanField(default=False)
 
 
 class ForwardedChains(Model):

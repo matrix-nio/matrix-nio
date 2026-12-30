@@ -271,6 +271,9 @@ class InboundGroupSession:
         self.room_id = room_id
         self.forwarding_chain: list[str] = forwarding_chain or []
         self.upgrade_pickle = False
+        # The sender of a session from an unauthenticated source, e.g. a key
+        # backup, is only claimed. Events decrypted with it aren't verified.
+        self.imported = False
 
     @property
     def id(self) -> str:
@@ -316,6 +319,7 @@ class InboundGroupSession:
         room_id: str,
         passphrase: str = "",
         forwarding_chain: list[str] | None = None,
+        imported: bool = False,
     ) -> InboundGroupSession:
         upgrade_pickle = False
         try:
@@ -338,6 +342,7 @@ class InboundGroupSession:
             session=_session,
         )
         session.upgrade_pickle = upgrade_pickle
+        session.imported = imported
         return session
 
     def pickle(self, passphrase: str = "") -> bytes:

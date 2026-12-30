@@ -1577,7 +1577,7 @@ class Olm:
             and session.ed25519 == self.account.identity_keys["ed25519"]
             and event.sender_key == self.account.identity_keys["curve25519"]
         ):
-            verified = True
+            verified = not session.imported
         # Else check that the message is from a verified device
         else:
             try:
@@ -1588,9 +1588,13 @@ class Olm:
                 # key query.
                 self.users_for_key_query.add(event.sender)
             else:
-                # Do not mark events decrypted using a forwarded key as
-                # verified
-                if self.is_device_verified(device) and not session.forwarding_chain:
+                # Do not mark events decrypted using a forwarded or imported
+                # key as verified
+                if (
+                    self.is_device_verified(device)
+                    and not session.forwarding_chain
+                    and not session.imported
+                ):
                     if (
                         device.ed25519 != session.ed25519
                         or device.curve25519 != event.sender_key

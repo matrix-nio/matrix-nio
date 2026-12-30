@@ -94,6 +94,11 @@ class TestClass:
     def copy_store(self, old_store):
         return MatrixStore(old_store.user_id, old_store.device_id, old_store.store_path)
 
+    def create_inbound_session(self):
+        return InboundGroupSession(
+            OutboundGroupSession().session_key, BOB_ONETIME, BOB_CURVE, TEST_ROOM
+        )
+
     def _create_ephemeral_account(self):
         store = self.ephemeral_store
         account = OlmAccount()
@@ -536,7 +541,7 @@ class TestClass:
     def test_store_versioning(self, store):
         version = store._get_store_version()
 
-        assert version == 3
+        assert version == 4
 
     def test_sqlitestore_verification(self, sqlstore):
         devices = self.example_devices
@@ -733,12 +738,12 @@ class TestClass:
         assert token == loaded_token
 
     @pytest.mark.parametrize("store_class", [DefaultStore, SqliteStore])
-    def test_db_upgrade_v2_to_v3(self, tempdir, store_class):
+    def test_db_upgrade_from_v2(self, tempdir, store_class):
         source = os.path.join(ephemeral_dir, "example_DEVICEID.db")
         copyfile(source, os.path.join(tempdir, "example_DEVICEID.db"))
 
         store = store_class("example", "DEVICEID", tempdir, PICKLE_KEY)
-        assert store._get_store_version() == 3
+        assert store._get_store_version() == 4
 
         columns = [c.name for c in store.database.get_columns("devicekeys")]
         assert "cross_signed" in columns
@@ -753,16 +758,52 @@ class TestClass:
 
         # Reopening doesn't run the upgrade again.
         store = store_class("example", "DEVICEID", tempdir, PICKLE_KEY)
-        assert store._get_store_version() == 3
+        assert store._get_store_version() == 4
 
-    def test_db_upgrade_v1_to_v3(self, store):
+    def test_db_upgrade_from_v1(self, store):
         store._update_version(1)
 
         store = DefaultStore(store.user_id, store.device_id, store.store_path)
-        assert store._get_store_version() == 3
+        assert store._get_store_version() == 4
 
         columns = [c.name for c in store.database.get_columns("devicekeys")]
         assert columns.count("cross_signed") == 1
+
+    @pytest.mark.parametrize("store_class", [DefaultStore, SqliteStore])
+    def test_db_upgrade_from_v3(self, tempdir, store_class):
+        store = store_class("ephemeral", "DEVICEID", tempdir)
+        store.save_account(OlmAccount())
+        session = self.create_inbound_session()
+        store.save_inbound_group_session(session)
+
+        # Restore the version 3 table layout.
+        store.database.execute_sql(
+            "ALTER TABLE megolminboundsessions DROP COLUMN imported"
+        )
+        store._update_version(3)
+
+        for _ in range(2):
+            store = store_class(store.user_id, store.device_id, store.store_path)
+            assert store._get_store_version() == 4
+
+            loaded_session = store.load_inbound_group_sessions().get(
+                TEST_ROOM, BOB_CURVE, session.id
+            )
+            assert loaded_session.imported is False
+
+    @pytest.mark.parametrize("store_class", [DefaultStore, SqliteStore])
+    def test_imported_session_saving(self, tempdir, store_class):
+        store = store_class("ephemeral", "DEVICEID", tempdir)
+        store.save_account(OlmAccount())
+        session = self.create_inbound_session()
+        session.imported = True
+        store.save_inbound_group_session(session)
+
+        store = store_class(store.user_id, store.device_id, store.store_path)
+        loaded_session = store.load_inbound_group_sessions().get(
+            TEST_ROOM, BOB_CURVE, session.id
+        )
+        assert loaded_session.imported is True
 
     @pytest.mark.parametrize("store_class", [DefaultStore, SqliteStore])
     def test_cross_signed_device_loading(self, tempdir, store_class):

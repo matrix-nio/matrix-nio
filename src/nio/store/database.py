@@ -107,7 +107,7 @@ class MatrixStore:
         CrossSigningKeys,
         CrossSigningSeeds,
     ]
-    store_version = 3
+    store_version = 4
 
     user_id: str = field()
     device_id: str = field()
@@ -153,6 +153,17 @@ class MatrixStore:
 
         self._update_version(3)
 
+    def upgrade_to_v4(self):
+        columns = [c.name for c in self.database.get_columns("megolminboundsessions")]
+
+        if "imported" not in columns:
+            self.database.execute_sql(
+                "ALTER TABLE megolminboundsessions "
+                "ADD COLUMN imported INTEGER NOT NULL DEFAULT 0"
+            )
+
+        self._update_version(4)
+
     def __post_init__(self):
         self.database_name = self.database_name or f"{self.user_id}_{self.device_id}.db"
         self.database_path = os.path.join(self.store_path, self.database_name)
@@ -168,6 +179,10 @@ class MatrixStore:
 
         if store_version == 2:
             self.upgrade_to_v3()
+            store_version = 3
+
+        if store_version == 3:
+            self.upgrade_to_v4()
 
         with self.database.bind_ctx(self.models):
             self.database.create_tables(self.models)
@@ -311,6 +326,7 @@ class MatrixStore:
                 s.room_id,
                 self.pickle_key,
                 [chain.sender_key for chain in s.forwarded_chains],
+                s.imported,
             )
             store.add(session)
 
@@ -338,6 +354,7 @@ class MatrixStore:
             room_id=session.room_id,
             session=session.pickle(self.pickle_key),
             session_id=session.id,
+            imported=session.imported,
         ).on_conflict_ignore().execute()
 
         MegolmInboundSessions.update(

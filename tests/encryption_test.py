@@ -1824,3 +1824,63 @@ class TestClass:
         assert not bob.outgoing_to_device_messages
         bob.collect_key_requests()
         assert not bob.outgoing_to_device_messages
+
+    @staticmethod
+    def encrypt_message(sender, body):
+        """Encrypt a message with the outbound group session of the sender."""
+        sender.outbound_group_sessions[TEST_ROOM].shared = True
+        content = sender.group_encrypt(
+            TEST_ROOM,
+            {
+                "type": "m.room.message",
+                "content": {"msgtype": "m.text", "body": body},
+            },
+        )
+        return MegolmEvent.from_dict(
+            {
+                "event_id": f"${body}",
+                "type": "m.room.encrypted",
+                "sender": sender.user_id,
+                "origin_server_ts": int(time.time()),
+                "content": content,
+                "room_id": TEST_ROOM,
+            }
+        )
+
+    @staticmethod
+    def exported_session(sender, message_index=0):
+        """Get a copy of the newest group session as restored from a backup."""
+        sender_key = sender.account.identity_keys["curve25519"]
+        session_id = sender.outbound_group_sessions[TEST_ROOM].id
+        session = sender.inbound_group_store.get(TEST_ROOM, sender_key, session_id)
+
+        copied_session = InboundGroupSession.import_session(
+            session.export_session(message_index),
+            session.ed25519,
+            sender_key,
+            TEST_ROOM,
+        )
+        copied_session.imported = True
+        return copied_session
+
+    def test_imported_session_not_verified(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        session = self.exported_session(sender)
+
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+        receiver.inbound_group_store.add(session)
+        decrypted_event = receiver.decrypt_event(event)
+        assert decrypted_event.body == "hello"
+        assert decrypted_event.decrypted
+        assert not decrypted_event.verified
+
+        session.imported = False
+        assert receiver.decrypt_event(event).verified
+
+        # A session of our own device isn't trusted either if it was imported.
+        assert sender.decrypt_event(event).verified
+        for own_session in sender.inbound_group_store:
+            own_session.imported = True
+        assert not sender.decrypt_event(event).verified
