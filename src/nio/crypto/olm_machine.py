@@ -2173,6 +2173,64 @@ class Olm:
 
         logger.info(f"Successfully imported encryption keys from {infile}")
 
+    def import_backup_sessions(
+        self, sessions: list[InboundGroupSession]
+    ) -> tuple[int, int]:
+        """Import Megolm sessions that were restored from a key backup.
+
+        A session that we already know is only replaced if the restored one
+        can decrypt earlier messages. The backup isn't authenticated, so the
+        restored session additionally has to be an earlier state of the known
+        session, whose information about the sender is kept.
+
+        Args:
+            sessions (list[InboundGroupSession]): The restored sessions.
+
+        Returns a tuple with the number of imported sessions and the number
+        of sessions that were rejected because they conflict with a known
+        session.
+        """
+        known = {session.id: session for session in self.inbound_group_store}
+        accepted = {}
+        rejected = 0
+
+        for session in sessions:
+            known_session = known.get(session.id)
+
+            if known_session:
+                index = known_session.first_known_index
+                same_origin = (session.room_id, session.sender_key) == (
+                    known_session.room_id,
+                    known_session.sender_key,
+                )
+
+                if same_origin and session.first_known_index >= index:
+                    continue
+
+                if not same_origin or session.export_session(
+                    index
+                ) != known_session.export_session(index):
+                    logger.warning(
+                        f"Rejecting session {session.id} of room {session.room_id} "
+                        "from the key backup, it conflicts with a known session."
+                    )
+                    rejected += 1
+                    continue
+
+                session.ed25519 = known_session.ed25519
+                session.forwarding_chain = known_session.forwarding_chain
+                session.imported = known_session.imported
+
+            known[session.id] = session
+            accepted[session.id] = session
+
+        self.store.save_inbound_group_sessions(list(accepted.values()))
+
+        for session in accepted.values():
+            self.inbound_group_store.add(session)
+
+        return len(accepted), rejected
+
     def clear_verifications(self):
         """Remove canceled or done key verifications from our cache.
 

@@ -1884,3 +1884,100 @@ class TestClass:
         for own_session in sender.inbound_group_store:
             own_session.imported = True
         assert not sender.decrypt_event(event).verified
+
+    def test_backup_import(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        session = self.exported_session(sender)
+
+        assert receiver.decrypt_event(event) is None
+
+        assert receiver.import_backup_sessions([session]) == (1, 0)
+        assert receiver.decrypt_event(event).body == "hello"
+        assert receiver.import_backup_sessions([self.exported_session(sender)]) == (
+            0,
+            0,
+        )
+
+        loaded_session = receiver.store.load_inbound_group_sessions().get(
+            TEST_ROOM, session.sender_key, session.id
+        )
+        assert loaded_session.imported
+
+    def test_backup_import_extends_session(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        first_event = self.encrypt_message(sender, "first")
+        second_event = self.encrypt_message(sender, "second")
+
+        # The receiver got the session after the first message was sent.
+        known_session = self.exported_session(sender, 1)
+        known_session.imported = False
+        known_session.forwarding_chain = ["forwarder"]
+        receiver.inbound_group_store.add(known_session)
+        receiver.save_inbound_group_session(known_session)
+
+        assert receiver.decrypt_event(first_event) is None
+
+        # A session that starts later is of no use.
+        assert receiver.import_backup_sessions([self.exported_session(sender, 2)]) == (
+            0,
+            0,
+        )
+        assert receiver.decrypt_event(second_event).body == "second"
+
+        # The backup can contain any claim about the sender.
+        session = self.exported_session(sender)
+        session.ed25519 = "forged"
+        assert receiver.import_backup_sessions([session]) == (1, 0)
+
+        store = receiver.store.load_inbound_group_sessions()
+        for group_store in (receiver.inbound_group_store, store):
+            session = group_store.get(
+                TEST_ROOM, known_session.sender_key, known_session.id
+            )
+            assert session.first_known_index == 0
+            assert session.ed25519 == known_session.ed25519
+            assert session.forwarding_chain == ["forwarder"]
+            assert not session.imported
+
+        assert receiver.decrypt_event(first_event).body == "first"
+        assert receiver.decrypt_event(second_event).body == "second"
+
+    def test_backup_import_rejects_conflicts(self, alice_account_pair, monkeypatch):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        known_session = self.exported_session(sender, 1)
+        receiver.inbound_group_store.add(known_session)
+        receiver.save_inbound_group_session(known_session)
+
+        other_room = self.exported_session(sender)
+        other_room.room_id = "!other:example.org"
+        other_sender = self.exported_session(sender)
+        other_sender.sender_key = "forged"
+        other_ratchet = self.exported_session(sender)
+        monkeypatch.setattr(other_ratchet, "export_session", lambda index: "forged")
+
+        assert receiver.import_backup_sessions(
+            [other_room, other_sender, other_ratchet]
+        ) == (0, 3)
+        assert list(receiver.inbound_group_store) == [known_session]
+
+    def test_backup_import_is_atomic(self, alice_account_pair, monkeypatch):
+        sender, receiver = alice_account_pair
+        sessions = []
+        for _ in range(2):
+            sender.create_outbound_group_session(TEST_ROOM)
+            sessions.append(self.exported_session(sender))
+
+        def fail(passphrase):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sessions[1], "pickle", fail)
+
+        with pytest.raises(OSError):
+            receiver.import_backup_sessions(sessions)
+
+        assert not list(receiver.inbound_group_store)
+        assert not list(receiver.store.load_inbound_group_sessions())

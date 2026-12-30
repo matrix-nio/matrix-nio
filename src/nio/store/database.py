@@ -365,6 +365,16 @@ class MatrixStore:
         for chain in session.forwarding_chain:
             ForwardedChains.replace(sender_key=chain, session=session.id).execute()
 
+    @use_database_atomic
+    def save_inbound_group_sessions(self, sessions: list[InboundGroupSession]) -> None:
+        """Save many Megolm inbound group sessions in a single transaction.
+
+        Args:
+            sessions (list[InboundGroupSession]): The sessions to save.
+        """
+        for session in sessions:
+            self.save_inbound_group_session(session)
+
     @use_database
     def load_device_keys(self) -> DeviceStore:
         """Load all the device keys from the database.
