@@ -14,6 +14,10 @@ It is recommended that you work through the examples *in a specific order*:
    trust devices and users, verify manually
 5. [`verify_with_emoji.py`](verify_with_emoji.py):
    verify interactively with emojis
+6. [`cross_signing.py`](cross_signing.py):
+   cross-sign your own device and verify other users
+7. [`key_backup.py`](key_backup.py):
+   restore room keys and read old encrypted messages
 
 Download the examples today and start playing with them in only a couple of minutes!
 Enjoy! Find more in the [matrix-nio documentation](

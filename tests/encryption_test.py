@@ -9,6 +9,7 @@ from shutil import copyfile
 import pytest
 import vodozemac
 from helpers import faker
+from unpaddedbase64 import decode_base64, encode_base64
 
 from nio._compat import package_installed
 from nio.crypto import (
@@ -143,8 +144,15 @@ class TestClass:
     def _load(self, user_id, device_id, pickle_key=""):
         return Olm(user_id, device_id, self._get_store(user_id, device_id, pickle_key))
 
-    def test_account_loading(self):
-        olm = self._load("example", "DEVICEID", PICKLE_KEY)
+    def _load_example(self, tempdir):
+        # Copy the store first, opening it upgrades the store version.
+        source = os.path.join(ephemeral_dir, "example_DEVICEID.db")
+        copyfile(source, os.path.join(tempdir, "example_DEVICEID.db"))
+        store = DefaultStore("example", "DEVICEID", tempdir, PICKLE_KEY)
+        return Olm("example", "DEVICEID", store)
+
+    def test_account_loading(self, tempdir):
+        olm = self._load_example(tempdir)
         assert isinstance(olm.account, OlmAccount)
         assert isinstance(olm.account._account, vodozemac.Account)
         assert (
@@ -329,8 +337,8 @@ class TestClass:
             olm.session_store.get(bob.identity_keys["curve25519"]), OutboundSession
         )
 
-    def test_olm_session_load(self):
-        olm = self._load("example", "DEVICEID", PICKLE_KEY)
+    def test_olm_session_load(self, tempdir):
+        olm = self._load_example(tempdir)
 
         bob_session = olm.session_store.get(
             "+Qs131S/odNdWG6VJ8hiy9YZW0us24wnsDjYQbaxLk4"
@@ -1817,3 +1825,272 @@ class TestClass:
         assert not bob.outgoing_to_device_messages
         bob.collect_key_requests()
         assert not bob.outgoing_to_device_messages
+
+    @staticmethod
+    def encrypt_message(sender, body):
+        """Encrypt a message with the outbound group session of the sender."""
+        sender.outbound_group_sessions[TEST_ROOM].shared = True
+        content = sender.group_encrypt(
+            TEST_ROOM,
+            {
+                "type": "m.room.message",
+                "content": {"msgtype": "m.text", "body": body},
+            },
+        )
+        return MegolmEvent.from_dict(
+            {
+                "event_id": f"${body}",
+                "type": "m.room.encrypted",
+                "sender": sender.user_id,
+                "origin_server_ts": int(time.time()),
+                "content": content,
+                "room_id": TEST_ROOM,
+            }
+        )
+
+    @staticmethod
+    def exported_session(sender, message_index=0):
+        """Get a copy of the newest group session as restored from a backup."""
+        sender_key = sender.account.identity_keys["curve25519"]
+        session_id = sender.outbound_group_sessions[TEST_ROOM].id
+        session = sender.inbound_group_store.get(TEST_ROOM, sender_key, session_id)
+
+        copied_session = InboundGroupSession.import_session(
+            session.export_session(message_index),
+            session.ed25519,
+            sender_key,
+            TEST_ROOM,
+        )
+        copied_session.imported = True
+        return copied_session
+
+    def test_imported_session_not_verified(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        session = self.exported_session(sender)
+
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+        receiver.inbound_group_store.add(session)
+        decrypted_event = receiver.decrypt_event(event)
+        assert decrypted_event.body == "hello"
+        assert decrypted_event.decrypted
+        assert not decrypted_event.verified
+
+        session.imported = False
+        assert receiver.decrypt_event(event).verified
+
+        # A session of our own device isn't trusted either if it was imported.
+        assert sender.decrypt_event(event).verified
+        for own_session in sender.inbound_group_store:
+            own_session.imported = True
+        assert not sender.decrypt_event(event).verified
+
+    def test_backup_import(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        session = self.exported_session(sender)
+
+        assert receiver.decrypt_event(event) is None
+
+        assert receiver.import_group_sessions([session]) == (1, 0)
+        assert receiver.decrypt_event(event).body == "hello"
+        assert receiver.import_group_sessions([self.exported_session(sender)]) == (
+            0,
+            0,
+        )
+
+        loaded_session = receiver.store.load_inbound_group_sessions().get(
+            TEST_ROOM, session.sender_key, session.id
+        )
+        assert loaded_session.imported
+
+    def test_backup_import_extends_session(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        first_event = self.encrypt_message(sender, "first")
+        second_event = self.encrypt_message(sender, "second")
+
+        # The receiver got the session after the first message was sent.
+        known_session = self.exported_session(sender, 1)
+        known_session.imported = False
+        known_session.forwarding_chain = ["forwarder"]
+        receiver.inbound_group_store.add(known_session)
+        receiver.save_inbound_group_session(known_session)
+
+        assert receiver.decrypt_event(first_event) is None
+
+        # A session that starts later is of no use.
+        assert receiver.import_group_sessions([self.exported_session(sender, 2)]) == (
+            0,
+            0,
+        )
+        assert receiver.decrypt_event(second_event).body == "second"
+
+        # The backup can contain any claim about the sender.
+        session = self.exported_session(sender)
+        session.ed25519 = "forged"
+        assert receiver.import_group_sessions([session]) == (1, 0)
+
+        store = receiver.store.load_inbound_group_sessions()
+        for group_store in (receiver.inbound_group_store, store):
+            session = group_store.get(
+                TEST_ROOM, known_session.sender_key, known_session.id
+            )
+            assert session.first_known_index == 0
+            assert session.ed25519 == known_session.ed25519
+            assert session.forwarding_chain == ["forwarder"]
+            assert not session.imported
+
+        assert receiver.decrypt_event(first_event).body == "first"
+        assert receiver.decrypt_event(second_event).body == "second"
+
+    def test_backup_import_rejects_conflicts(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        known_session = self.exported_session(sender, 1)
+        receiver.inbound_group_store.add(known_session)
+        receiver.save_inbound_group_session(known_session)
+
+        other_room = self.exported_session(sender)
+        other_room.room_id = "!other:example.org"
+        other_sender = self.exported_session(sender)
+        other_sender.sender_key = "forged"
+
+        # The export format isn't signed, so the ratchet can be replaced while
+        # the session id stays the same.
+        other_ratchets = []
+        for message_index in (0, 1):
+            session = self.exported_session(sender, message_index)
+            session_key = bytearray(
+                decode_base64(session.export_session(message_index))
+            )
+            session_key[10] ^= 1
+            other_ratchet = InboundGroupSession.import_session(
+                encode_base64(bytes(session_key)),
+                session.ed25519,
+                session.sender_key,
+                TEST_ROOM,
+            )
+            assert other_ratchet.id == session.id
+            other_ratchets.append(other_ratchet)
+
+        assert receiver.import_group_sessions(
+            [other_room, other_sender, *other_ratchets]
+        ) == (0, 4)
+        assert list(receiver.inbound_group_store) == [known_session]
+
+    def test_backup_import_is_atomic(self, alice_account_pair, monkeypatch):
+        sender, receiver = alice_account_pair
+        sessions = []
+        for _ in range(2):
+            sender.create_outbound_group_session(TEST_ROOM)
+            sessions.append(self.exported_session(sender))
+
+        def fail(passphrase):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(sessions[1], "pickle", fail)
+
+        with pytest.raises(OSError):
+            receiver.import_group_sessions(sessions)
+
+        assert not list(receiver.inbound_group_store)
+        assert not list(receiver.store.load_inbound_group_sessions())
+
+    def test_key_file_import_not_verified(self, alice_account_pair, tempdir):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "hello")
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+
+        key_file = os.path.join(tempdir, "keys_file")
+        sender.export_keys(key_file, "pass", count=10)
+        receiver.import_keys(key_file, "pass")
+        assert receiver.decrypt_event(event).body == "hello"
+        assert not receiver.decrypt_event(event).verified
+
+        # Keys that we already know from a better source aren't replaced.
+        assert sender.decrypt_event(event).verified
+        sender.import_keys(key_file, "pass")
+        assert sender.decrypt_event(event).verified
+
+    def test_received_session_keeps_earlier_state(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        event = self.encrypt_message(sender, "first")
+        receiver.verify_device(receiver.device_store[sender.user_id][sender.device_id])
+
+        restored = self.exported_session(sender)
+        restored.ed25519 = "claimed"
+        restored.forwarding_chain = ["claimed"]
+        receiver.import_group_sessions([restored])
+        assert not receiver.decrypt_event(event).verified
+
+        # The sender shares the session again, starting at the second message.
+        outbound_session = sender.outbound_group_sessions[TEST_ROOM]
+        assert outbound_session.message_index == 1
+        receiver.create_group_session(
+            restored.sender_key,
+            sender.account.identity_keys["ed25519"],
+            TEST_ROOM,
+            outbound_session.id,
+            outbound_session.session_key,
+        )
+        assert receiver.decrypt_event(event).verified
+
+        receiver.inbound_group_store = receiver.store.load_inbound_group_sessions()
+        assert receiver.decrypt_event(event).body == "first"
+        assert receiver.decrypt_event(event).verified
+
+    def test_received_session_replaces_forged_state(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        self.encrypt_message(sender, "first")
+        outbound_session = sender.outbound_group_sessions[TEST_ROOM]
+        session_key = outbound_session.session_key
+        event = self.encrypt_message(sender, "second")
+
+        restored = self.exported_session(sender)
+        forged_key = bytearray(decode_base64(restored.export_session(0)))
+        forged_key[10] ^= 1
+        forged = InboundGroupSession.import_session(
+            encode_base64(bytes(forged_key)),
+            restored.ed25519,
+            restored.sender_key,
+            TEST_ROOM,
+        )
+        forged.imported = True
+        assert receiver.import_group_sessions([forged]) == (1, 0)
+        assert receiver.decrypt_event(event) is None
+
+        receiver.create_group_session(
+            restored.sender_key,
+            restored.ed25519,
+            TEST_ROOM,
+            outbound_session.id,
+            session_key,
+        )
+        receiver.inbound_group_store = receiver.store.load_inbound_group_sessions()
+        assert receiver.decrypt_event(event).body == "second"
+
+    def test_saving_does_not_touch_session_of_other_sender(self, alice_account_pair):
+        sender, receiver = alice_account_pair
+        sender.create_outbound_group_session(TEST_ROOM)
+        session = self.exported_session(sender)
+        receiver.save_inbound_group_session(session)
+
+        other_session = self.exported_session(sender, 1)
+        other_session.sender_key = "other"
+        other_session.ed25519 = "other"
+        other_session.forwarding_chain = ["other"]
+        other_session.imported = False
+        receiver.save_inbound_group_session(other_session)
+
+        (stored_session,) = receiver.store.load_inbound_group_sessions()
+        assert stored_session.first_known_index == 0
+        assert stored_session.sender_key == session.sender_key
+        assert stored_session.ed25519 == session.ed25519
+        assert stored_session.forwarding_chain == []
+        assert stored_session.imported

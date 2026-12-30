@@ -159,6 +159,34 @@ can be accepted and processed.
     :linenos:
 
 
+Cross-signing
+-------------
+
+With cross-signing, a device doesn't have to be verified by every other device
+individually. This program signs its own device with the cross-signing keys of
+the account, after which other clients show it as verified. If the keys were set
+up by another client, e.g. Element, they are imported with the recovery key,
+otherwise new ones are created. Afterwards it can verify another user. See
+:doc:`cross-signing` for the background.
+
+.. literalinclude:: ../examples/cross_signing.py
+    :language: python
+    :linenos:
+
+
+Restoring the key backup
+------------------------
+
+A new device can't decrypt messages that were sent before it logged in. This
+program restores the room keys from the server-side key backup, which was set
+up by another client, e.g. Element, and prints the most recent messages of a
+room. See :doc:`key-backup` for the background.
+
+.. literalinclude:: ../examples/key_backup.py
+    :language: python
+    :linenos:
+
+
 Further reading and exploration
 ---------------------------------------
 

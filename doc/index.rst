@@ -13,6 +13,8 @@ Api Documentation
    :maxdepth: 2
 
    nio
+   cross-signing
+   key-backup
    examples
    contributing
 

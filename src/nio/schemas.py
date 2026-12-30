@@ -1327,6 +1327,13 @@ class Schemas:
         "required": ["one_time_key_counts"],
     }
 
+    # Malformed cross-signing keys are skipped per key when the response is
+    # handled, so a single bad key doesn't invalidate the whole response.
+    cross_signing_keys = {
+        "type": "object",
+        "patternProperties": {UserIdRegex: {"type": "object"}},
+    }
+
     keys_query = {
         "type": "object",
         "properties": {
@@ -1370,8 +1377,16 @@ class Schemas:
                 },
             },
             "failures": {"type": "object"},
+            "master_keys": cross_signing_keys,
+            "self_signing_keys": cross_signing_keys,
+            "user_signing_keys": cross_signing_keys,
         },
         "required": ["device_keys"],
+    }
+
+    keys_signatures_upload = {
+        "type": "object",
+        "properties": {"failures": {"type": "object"}},
     }
 
     keys_claim = {
@@ -1444,7 +1459,7 @@ class Schemas:
         "required": ["devices"],
     }
 
-    delete_devices = {
+    uiaa = {
         "type": "object",
         "properties": {
             "session": {"type": "string"},
@@ -1467,9 +1482,11 @@ class Schemas:
                     }
                 },
             },
-            "required": ["session", "flows", "params"],
         },
+        "required": ["flows"],
     }
+
+    delete_devices = uiaa
 
     joined_members = {
         "type": "object",
@@ -1771,6 +1788,67 @@ class Schemas:
                 "forwarding_curve25519_key_chain",
             ],
         },
+    }
+
+    room_keys_version = {
+        "type": "object",
+        "properties": {
+            "algorithm": {"type": "string"},
+            "auth_data": {"type": "object"},
+            "count": {"type": "integer"},
+            "etag": {"type": "string"},
+            "version": {"type": "string"},
+        },
+        "required": ["algorithm", "auth_data", "count", "etag", "version"],
+    }
+
+    # Malformed sessions are skipped one by one when they are decrypted, so a
+    # single bad session doesn't invalidate the whole backup.
+    room_keys = {
+        "type": "object",
+        "properties": {"rooms": {"type": "object"}},
+        "required": ["rooms"],
+    }
+
+    # A single session of a key backup, still encrypted.
+    key_backup_data = {
+        "type": "object",
+        "properties": {
+            "session_data": {
+                "type": "object",
+                "properties": {
+                    "ephemeral": {"type": "string"},
+                    "ciphertext": {"type": "string"},
+                    "mac": {"type": "string"},
+                },
+                "required": ["ephemeral", "ciphertext", "mac"],
+            },
+        },
+        "required": ["session_data"],
+    }
+
+    # The decrypted session_data of a key backup session.
+    key_backup_session_data = {
+        "type": "object",
+        "properties": {
+            "algorithm": {"type": "string"},
+            "session_key": {"type": "string"},
+            "sender_key": {"type": "string"},
+            "sender_claimed_keys": {
+                "type": "object",
+                "properties": {"ed25519": {"type": "string"}},
+            },
+            "forwarding_curve25519_key_chain": {
+                "type": "array",
+                "items": {"type": "string"},
+            },
+        },
+        "required": [
+            "algorithm",
+            "session_key",
+            "sender_key",
+            "sender_claimed_keys",
+        ],
     }
 
     get_profile = {

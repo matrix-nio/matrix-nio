@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Features
+- [[#579]] Add cross-signing and Secret Storage (SSSS) support
+  - Cross-signing keys from `/keys/query` are verified and stored as `UserIdentity` objects, devices signed by their
+    owner's self-signing key are flagged as `OlmDevice.cross_signed` and `Client.is_user_verified()` reports the
+    trust in a user's identity. Changed master keys are reported in `KeysQueryResponse.changed_identities`, a changed
+    self-signing key clears the `cross_signed` flag of the user's devices.
+    Room key sharing still follows the manual `TrustState` of a device.
+  - `AsyncClient` gains `import_cross_signing_keys_from_recovery_key()` / `_from_passphrase()`, `sign_own_device()`,
+    `bootstrap_cross_signing()`, `verify_user()`, `is_own_device_cross_signed()`, the Secret Storage helpers
+    `get_secret_storage_default_key()` / `get_secret()` and the low-level `keys_device_signing_upload()`,
+    `keys_signatures_upload()` and `get_account_data()` calls. `verify_user()` takes the master key that was compared
+    and refuses to sign another one.
+  - The passphrase key derivation runs in an executor and only accepts 256 bit keys and a bounded PBKDF2 iteration
+    count (`nio.crypto.ssss.MAX_PASSPHRASE_ITERATIONS`).
+  - The encryption store is upgraded to version 3, existing stores are migrated automatically.
+  - `pycryptodome >= 3.15` is now required.
+- [[#579]] Add restoring of room keys from the server-side key backup
+  - `AsyncClient` gains `restore_key_backup_from_recovery_key()` / `_from_passphrase()`, `restore_key_backup()` and the
+    low-level `room_keys_version()` and `room_keys()` calls.
+  - Events decrypted with a restored room key are never marked as `verified`.
+  - The encryption store is upgraded to version 4, existing stores are migrated automatically.
+
+### Bug Fixes
+- [[#579]] Don't mark events as `verified` if they were decrypted with a room key from a key file, the file doesn't prove
+  who created the key. `import_keys()` also doesn't replace known room keys with worse ones anymore. Room keys that were
+  imported with an older version aren't affected.
+- [[#579]] Keep the earlier state of a known room key if the key is received again, older messages could not be decrypted
+  anymore. The stored information about the sender of a room key is now updated as well.
+
+[#579]: https://github.com/matrix-nio/matrix-nio/pull/579
+
 ## [0.26.0] - 2026-07-23
 
 ### Breaking Changes
